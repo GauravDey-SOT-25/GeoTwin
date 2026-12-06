@@ -1,17 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import { api } from './api/client';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { api, getAuthToken, setAuthToken, setUnauthorizedHandler } from './api/client';
 import { AnalysisPanel } from './components/AnalysisPanel';
+import { AuthModal } from './components/AuthModal';
 import { CoordinateSearchPanel, type DrawMode } from './components/CoordinateSearchPanel';
-import { DigitalTwinViewer } from './components/DigitalTwinViewer';
-import { ImageryViewerModal } from './components/ImageryViewerModal';
 import { LayerControlPanel } from './components/LayerControlPanel';
 import { MapCanvas, type MapCanvasHandle } from './components/MapCanvas';
 import { ProjectPanel } from './components/ProjectPanel';
 import { TopBar } from './components/TopBar';
-import type { AOI, AnalysisRun, GeoJSONPolygon, MapLayerState, Project } from './types/geospatial';
+import type { AOI, AnalysisRun, GeoJSONPolygon, MapLayerState, Project, UserInfo } from './types/geospatial';
+
+const DigitalTwinViewer = lazy(() =>
+  import('./components/DigitalTwinViewer').then((m) => ({ default: m.DigitalTwinViewer }))
+);
+const ImageryViewerModal = lazy(() =>
+  import('./components/ImageryViewerModal').then((m) => ({ default: m.ImageryViewerModal }))
+);
 
 export function App() {
   const mapRef = useRef<MapCanvasHandle | null>(null);
+
+  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   const [health, setHealth] = useState<any>(null);
   const [activeView, setActiveView] = useState<'map' | 'imagery' | 'twin3d'>('map');
@@ -40,9 +50,48 @@ export function App() {
   });
 
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setCurrentUser(null);
+      setSessionNotice('Your session expired or is unauthorized. Please sign in again.');
+    });
     api.health().then(setHealth).catch(() => setHealth(null));
-    loadProjects();
+
+    const existingToken = getAuthToken();
+    if (existingToken) {
+      api
+        .me()
+        .then((user) => {
+          setCurrentUser(user);
+          setSessionNotice(null);
+        })
+        .catch(() => {
+          setAuthToken(null);
+          setCurrentUser(null);
+        })
+        .finally(() => setAuthChecked(true));
+    } else {
+      setAuthChecked(true);
+    }
+    return () => setUnauthorizedHandler(null);
   }, []);
+
+  useEffect(() => {
+    if (currentUser) {
+      loadProjects();
+    } else {
+      setProjects([]);
+      setSelectedProjectId(null);
+      setAois([]);
+      setSelectedAoi(null);
+      setActiveRun(null);
+    }
+  }, [currentUser]);
+
+  function handleLogout() {
+    setAuthToken(null);
+    setCurrentUser(null);
+    setSessionNotice('Signed out.');
+  }
 
   async function loadProjects() {
     const list = await api.listProjects();
@@ -134,6 +183,26 @@ export function App() {
     loadProjects();
   }
 
+  if (!authChecked) {
+    return (
+      <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
+        Checking authentication session...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <AuthModal
+        sessionNotice={sessionNotice}
+        onAuthenticated={(user) => {
+          setCurrentUser(user);
+          setSessionNotice(null);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <TopBar
@@ -141,6 +210,8 @@ export function App() {
         onViewChange={setActiveView}
         health={health}
         hasAnalysis={Boolean(activeRun)}
+        currentUser={currentUser}
+        onLogout={handleLogout}
       />
 
       <main className="workspace">
@@ -210,13 +281,22 @@ export function App() {
             />
           </div>
 
-          {activeView === 'imagery' && activeRun && <ImageryViewerModal run={activeRun} />}
-          {activeView === 'twin3d' && activeRun && <DigitalTwinViewer run={activeRun} />}
+          {activeView === 'imagery' && activeRun && (
+            <Suspense fallback={<div style={{ padding: 24, color: '#94a3b8' }}>Loading imagery inspector...</div>}>
+              <ImageryViewerModal run={activeRun} />
+            </Suspense>
+          )}
+          {activeView === 'twin3d' && activeRun && (
+            <Suspense fallback={<div style={{ padding: 24, color: '#94a3b8' }}>Loading CesiumJS &amp; Three.js 3D viewer...</div>}>
+              <DigitalTwinViewer run={activeRun} />
+            </Suspense>
+          )}
         </section>
 
         <AnalysisPanel
           selectedAoi={selectedAoi}
           activeRun={activeRun}
+          userRole={currentUser.role}
           onAnalysisComplete={(run) => {
             setActiveRun(run);
           }}

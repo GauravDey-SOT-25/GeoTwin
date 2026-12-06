@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal, get_db
+from app.core.security import ensure_project_access, get_current_user, get_current_user_flexible, require_roles
 from app.models.spatial import (
     AnalysisResult,
     Building,
@@ -16,6 +17,7 @@ from app.models.spatial import (
     ImageryAsset,
     ModelRegistry,
     Reconstruction3D,
+    User,
 )
 from app.schemas.schemas import AnalysisRequest, BuildingUpdate, LLMQueryRequest
 from app.services.cv_pipeline import run_segmentation_and_vectorization
@@ -329,8 +331,13 @@ async def _execute_analysis_pipeline(
 async def run_full_aoi_analysis(
     aoi_id: str,
     payload: AnalysisRequest = AnalysisRequest(),
+    user: User = Depends(require_roles("analyst", "admin")),
     db: Session = Depends(get_db),
 ):
+    area = db.get(GeographicArea, aoi_id)
+    if not area:
+        raise HTTPException(status_code=404, detail="Geographic area not found")
+    ensure_project_access(db, area.project_id, user, write=True)
     try:
         return await _execute_analysis_pipeline(aoi_id, payload, db)
     except HTTPException:
@@ -345,14 +352,16 @@ async def run_full_aoi_analysis(
 async def run_aoi_analysis_async(
     aoi_id: str,
     payload: AnalysisRequest = AnalysisRequest(),
+    user: User = Depends(require_roles("analyst", "admin")),
     db: Session = Depends(get_db),
 ):
     area = db.get(GeographicArea, aoi_id)
     if not area:
         raise HTTPException(status_code=404, detail="Geographic area not found")
+    ensure_project_access(db, area.project_id, user, write=True)
 
     jm = get_job_manager()
-    job_id = jm.create_job("aoi_analysis", aoi_id)
+    job_id = jm.create_job("aoi_analysis", aoi_id, user_id=user.id, payload_json=payload.model_dump())
 
     async def _coro(progress_cb: Callable[[int, str, str], None]) -> dict[str, Any]:
         session = SessionLocal()
@@ -365,19 +374,76 @@ async def run_aoi_analysis_async(
     return {"job_id": job_id, "status": "queued", "aoi_id": aoi_id}
 
 
+@router.get("/jobs")
+def list_jobs(user: User = Depends(get_current_user)):
+    uid = None if user.role == "admin" else user.id
+    return get_job_manager().list_jobs(user_id=uid, limit=25)
+
+
 @router.get("/jobs/{job_id}")
-def get_job_status(job_id: str):
+def get_job_status(job_id: str, user: User = Depends(get_current_user)):
     job = get_job_manager().get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    if user.role != "admin" and job.get("user_id") and job["user_id"] != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
     return job
 
 
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: str, user: User = Depends(get_current_user)):
+    jm = get_job_manager()
+    job = jm.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if user.role != "admin" and job.get("user_id") and job["user_id"] != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return jm.request_cancel(job_id)
+
+
+@router.post("/jobs/{job_id}/retry")
+async def retry_job(job_id: str, user: User = Depends(require_roles("analyst", "admin")), db: Session = Depends(get_db)):
+    jm = get_job_manager()
+    old = jm.get_job(job_id)
+    if not old:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if user.role != "admin" and old.get("user_id") and old["user_id"] != user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if old["job_type"] != "aoi_analysis":
+        raise HTTPException(status_code=400, detail="Only AOI analysis jobs can be retried via this endpoint")
+
+    aoi_id = old["target_id"]
+    area = db.get(GeographicArea, aoi_id)
+    if not area:
+        raise HTTPException(status_code=404, detail="Target AOI no longer exists")
+    ensure_project_access(db, area.project_id, user, write=True)
+
+    payload = AnalysisRequest(**(old.get("payload") or {}))
+    new_job_id = jm.create_job(
+        "aoi_analysis",
+        aoi_id,
+        user_id=user.id,
+        payload_json=payload.model_dump(),
+        retry_count=int(old.get("retry_count", 0)) + 1,
+    )
+
+    async def _coro(progress_cb: Callable[[int, str, str], None]) -> dict[str, Any]:
+        session = SessionLocal()
+        try:
+            return await _execute_analysis_pipeline(aoi_id, payload, session, progress_cb=progress_cb)
+        finally:
+            session.close()
+
+    jm.launch_async_coro(new_job_id, _coro)
+    return {"job_id": new_job_id, "status": "queued", "retry_of": job_id}
+
+
 @router.get("/analysis/{aoi_id}/runs")
-def list_aoi_runs(aoi_id: str, db: Session = Depends(get_db)):
+def list_aoi_runs(aoi_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     area = db.get(GeographicArea, aoi_id)
     if not area:
         raise HTTPException(status_code=404, detail="Geographic area not found")
+    ensure_project_access(db, area.project_id, user, write=False)
     runs = db.execute(
         select(AnalysisResult).where(AnalysisResult.area_id == aoi_id).order_by(AnalysisResult.created_at.desc())
     ).scalars().all()
@@ -390,22 +456,32 @@ def list_aoi_runs(aoi_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/analysis/runs/{run_id}")
-def get_analysis_run(run_id: str, db: Session = Depends(get_db)):
+def get_analysis_run(run_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     run = db.get(AnalysisResult, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Analysis result not found")
     area = db.get(GeographicArea, run.area_id)
+    if area:
+        ensure_project_access(db, area.project_id, user, write=False)
     img = db.get(ImageryAsset, run.imagery_asset_id) if run.imagery_asset_id else None
     rec = db.get(Reconstruction3D, run.reconstruction_id) if run.reconstruction_id else None
     return _serialize_run(run, area=area, imagery=img, recon=rec)
 
 
 @router.patch("/buildings/{building_id}")
-def update_building_footprint(building_id: str, payload: BuildingUpdate, db: Session = Depends(get_db)):
+def update_building_footprint(
+    building_id: str,
+    payload: BuildingUpdate,
+    user: User = Depends(require_roles("analyst", "admin")),
+    db: Session = Depends(get_db),
+):
     """Edit a persisted building footprint polygon, height, roof shape, or label in MySQL."""
     bldg = db.get(Building, building_id)
     if not bldg:
         raise HTTPException(status_code=404, detail="Building not found")
+    area = db.get(GeographicArea, bldg.area_id)
+    if area:
+        ensure_project_access(db, area.project_id, user, write=True)
 
     if payload.label is not None:
         bldg.label = payload.label.strip()
@@ -469,10 +545,15 @@ def update_building_footprint(building_id: str, payload: BuildingUpdate, db: Ses
 
 
 @router.post("/analysis/llm-query")
-async def query_llm_orchestrator(payload: LLMQueryRequest, db: Session = Depends(get_db)):
+async def query_llm_orchestrator(
+    payload: LLMQueryRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     area = db.get(GeographicArea, payload.aoi_id)
     if not area:
         raise HTTPException(status_code=404, detail="Geographic area not found")
+    ensure_project_access(db, area.project_id, user, write=False)
 
     if payload.analysis_run_id:
         run = db.get(AnalysisResult, payload.analysis_run_id)
@@ -513,12 +594,15 @@ async def query_llm_orchestrator(payload: LLMQueryRequest, db: Session = Depends
 def download_report(
     run_id: str,
     format: str = Query(default="markdown", pattern="^(json|markdown|html)$"),
+    user: User = Depends(get_current_user_flexible),
     db: Session = Depends(get_db),
 ):
     run = db.get(AnalysisResult, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Analysis result not found")
     area = db.get(GeographicArea, run.area_id)
+    if area:
+        ensure_project_access(db, area.project_id, user, write=False)
     img = db.get(ImageryAsset, run.imagery_asset_id) if run.imagery_asset_id else None
     rec = db.get(Reconstruction3D, run.reconstruction_id) if run.reconstruction_id else None
     data = _serialize_run(run, area=area, imagery=img, recon=rec)
@@ -538,9 +622,18 @@ def download_report(
 
 
 @router.get("/analysis/runs/{run_id}/mesh")
-def download_mesh(run_id: str, db: Session = Depends(get_db)):
+def download_mesh(
+    run_id: str,
+    user: User = Depends(get_current_user_flexible),
+    db: Session = Depends(get_db),
+):
     run = db.get(AnalysisResult, run_id)
-    recon = db.get(Reconstruction3D, run.reconstruction_id) if (run and run.reconstruction_id) else None
+    if not run:
+        raise HTTPException(status_code=404, detail="Analysis result not found")
+    area = db.get(GeographicArea, run.area_id)
+    if area:
+        ensure_project_access(db, area.project_id, user, write=False)
+    recon = db.get(Reconstruction3D, run.reconstruction_id) if run.reconstruction_id else None
     if not recon or not recon.mesh_storage_uri:
         raise HTTPException(status_code=404, detail="3D glTF mesh not available for this run")
     mesh_path = AssetStorageService().resolve_safe_path(recon.mesh_storage_uri)
@@ -550,7 +643,7 @@ def download_mesh(run_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/files/artifact")
-def get_artifact_image(path: str = Query(...)):
+def get_artifact_image(path: str = Query(...), _user: User = Depends(get_current_user_flexible)):
     target = AssetStorageService().resolve_safe_path(path)
     if not target:
         raise HTTPException(status_code=404, detail="Artifact not found")

@@ -1,4 +1,4 @@
-import { API_BASE } from '../api/client';
+import { appendAuthToken } from '../api/client';
 import type { AnalysisRun } from '../types/geospatial';
 
 interface ImageryViewerModalProps {
@@ -16,7 +16,7 @@ export function ImageryViewerModal({ run }: ImageryViewerModalProps) {
           <span className="prov-badge prov-measured">Measured</span>
         </div>
         {img?.mosaic_preview_url ? (
-          <img src={`${API_BASE}${img.mosaic_preview_url}`} alt="Satellite Mosaic" />
+          <img src={appendAuthToken(img.mosaic_preview_url)} alt="Satellite Mosaic" />
         ) : (
           <div>No mosaic available</div>
         )}
@@ -56,7 +56,7 @@ export function ImageryViewerModal({ run }: ImageryViewerModalProps) {
           <span className="prov-badge prov-inferred">CV Inference</span>
         </div>
         {run.probability_preview_url ? (
-          <img src={`${API_BASE}${run.probability_preview_url}`} alt="CV Probability Heatmap" />
+          <img src={appendAuthToken(run.probability_preview_url)} alt="CV Probability Heatmap" />
         ) : (
           <div>No probability heatmap available</div>
         )}
@@ -86,7 +86,7 @@ export function ImageryViewerModal({ run }: ImageryViewerModalProps) {
           <span className="prov-badge prov-inferred">Vectorized</span>
         </div>
         {run.mask_preview_url ? (
-          <img src={`${API_BASE}${run.mask_preview_url}`} alt="Segmentation Overlay" />
+          <img src={appendAuthToken(run.mask_preview_url)} alt="Segmentation Overlay" />
         ) : (
           <div>No segmentation overlay available</div>
         )}

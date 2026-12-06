@@ -4,6 +4,8 @@ from typing import Any
 
 from app.core.config import get_settings
 
+ALLOWED_ARTIFACT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".glb", ".gltf"}
+
 
 class AssetStorageService:
     """
@@ -39,8 +41,17 @@ class AssetStorageService:
         }
 
     def resolve_safe_path(self, uri_or_path: str) -> Path | None:
-        raw = uri_or_path.replace("file://", "")
-        target = Path(raw).resolve()
-        if str(target).startswith(str(self.base_dir)) and target.exists():
-            return target
-        return None
+        raw = uri_or_path.replace("file://", "").strip()
+        if not raw or ".." in Path(raw).parts:
+            return None
+        candidate = Path(raw)
+        target = candidate.resolve() if candidate.is_absolute() else (self.base_dir.parent / candidate).resolve()
+        try:
+            target.relative_to(self.base_dir)
+        except ValueError:
+            return None
+        if target.suffix.lower() not in ALLOWED_ARTIFACT_EXTENSIONS:
+            return None
+        if not target.is_file():
+            return None
+        return target

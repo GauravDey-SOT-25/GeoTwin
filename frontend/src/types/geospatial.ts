@@ -251,14 +251,32 @@ export interface AnalysisRun {
   created_at: string;
 }
 
+export interface UserInfo {
+  id: string;
+  email: string;
+  full_name: string;
+  organization: string | null;
+  role: 'viewer' | 'analyst' | 'admin';
+  is_active: boolean;
+}
+
+export interface AuthTokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in_seconds: number;
+  user: UserInfo;
+}
+
 export interface AsyncJobStatus {
   job_id: string;
   job_type: string;
   target_id: string;
-  status: 'queued' | 'running' | 'completed' | 'failed';
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   stage: string;
   progress_pct: number;
   message: string;
+  cancel_requested?: boolean;
+  retry_count?: number;
   result: any;
   error: string | null;
 }

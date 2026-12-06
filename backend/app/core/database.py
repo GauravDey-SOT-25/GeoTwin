@@ -82,19 +82,38 @@ def init_db() -> None:
 
 
 def _seed_defaults() -> None:
+    from app.core.security import hash_password
     from app.models.spatial import ModelRegistry, User
 
     with transaction_scope() as db:
-        if not db.get(User, "00000000-0000-0000-0000-000000000001"):
-            db.add(
-                User(
-                    id="00000000-0000-0000-0000-000000000001",
-                    email="analyst@geotwin.local",
-                    full_name="Default Geospatial Analyst",
-                    organization="GeoTwin Research Workspace",
-                    role="analyst",
-                )
+        analyst = db.get(User, "00000000-0000-0000-0000-000000000001")
+        if not analyst:
+            analyst = User(
+                id="00000000-0000-0000-0000-000000000001",
+                email="analyst@geotwin.local",
+                full_name="Default Geospatial Analyst",
+                organization="GeoTwin Research Workspace",
+                role="analyst",
+                password_hash=hash_password(settings.DEV_DEMO_PASSWORD) if settings.APP_ENV == "development" else None,
             )
+            db.add(analyst)
+        elif settings.APP_ENV == "development" and not analyst.password_hash:
+            analyst.password_hash = hash_password(settings.DEV_DEMO_PASSWORD)
+
+        if settings.APP_ENV == "development":
+            admin = db.get(User, "00000000-0000-0000-0000-000000000002")
+            if not admin:
+                db.add(
+                    User(
+                        id="00000000-0000-0000-0000-000000000002",
+                        email="admin@geotwin.local",
+                        full_name="GeoTwin Platform Admin",
+                        organization="GeoTwin Operations",
+                        role="admin",
+                        password_hash=hash_password(settings.DEV_DEMO_PASSWORD),
+                    )
+                )
+
         if not db.get(ModelRegistry, "10000000-0000-0000-0000-000000000001"):
             db.add(
                 ModelRegistry(

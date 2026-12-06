@@ -7,16 +7,19 @@ import {
   Cpu,
   Download,
   Play,
+  RotateCcw,
   Send,
   ShieldCheck,
+  XCircle,
 } from 'lucide-react';
 
-import { API_BASE, api } from '../api/client';
+import { appendAuthToken, api } from '../api/client';
 import type { AOI, AnalysisRun, AsyncJobStatus, ProvenanceType } from '../types/geospatial';
 
 interface AnalysisPanelProps {
   selectedAoi: AOI | null;
   activeRun: AnalysisRun | null;
+  userRole?: 'viewer' | 'analyst' | 'admin';
   onAnalysisComplete: (run: AnalysisRun) => void;
   onOpenTwin: () => void;
   onOpenImagery: () => void;
@@ -29,6 +32,7 @@ function ProvBadge({ p }: { p: ProvenanceType }) {
 export function AnalysisPanel({
   selectedAoi,
   activeRun,
+  userRole = 'analyst',
   onAnalysisComplete,
   onOpenTwin,
   onOpenImagery,
@@ -66,7 +70,7 @@ export function AnalysisPanel({
     while (true) {
       const st = await api.getJob(jobId);
       onProgress(st);
-      if (st.status === 'completed' || st.status === 'failed') {
+      if (st.status === 'completed' || st.status === 'failed' || st.status === 'cancelled') {
         return st;
       }
       await new Promise((r) => setTimeout(r, 700));
@@ -86,13 +90,61 @@ export function AnalysisPanel({
         reconstruction_mode: reconMode,
         include_llm_report: true,
       });
+      setAnalysisJob({
+        job_id: queued.job_id,
+        job_type: 'aoi_analysis',
+        target_id: selectedAoi.id,
+        status: 'queued',
+        stage: 'queued',
+        progress_pct: 5,
+        message: 'Queued async pipeline...',
+        cancel_requested: false,
+        result: null,
+        error: null,
+      });
       const finalJob = await pollJobUntilDone(queued.job_id, setAnalysisJob);
+      if (finalJob.status === 'cancelled') {
+        setError('Analysis job was cancelled.');
+        return;
+      }
       if (finalJob.status === 'failed') {
         throw new Error(finalJob.message || finalJob.error || 'Async analysis failed');
       }
       onAnalysisComplete(finalJob.result as AnalysisRun);
     } catch (err: any) {
       setError(err.message || 'Analysis pipeline failed');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  async function handleCancelAnalysisJob() {
+    if (!analysisJob?.job_id) return;
+    try {
+      await api.cancelJob(analysisJob.job_id);
+      setAnalysisJob((prev) => (prev ? { ...prev, cancel_requested: true, message: 'Cancelling...' } : prev));
+    } catch (err: any) {
+      setError(err.message || 'Failed to request job cancellation');
+    }
+  }
+
+  async function handleRetryAnalysisJob() {
+    if (!analysisJob?.job_id) return;
+    setRunning(true);
+    setError(null);
+    try {
+      const retried = await api.retryJob(analysisJob.job_id);
+      const finalJob = await pollJobUntilDone(retried.job_id, setAnalysisJob);
+      if (finalJob.status === 'cancelled') {
+        setError('Retried job was cancelled.');
+        return;
+      }
+      if (finalJob.status === 'failed') {
+        throw new Error(finalJob.message || finalJob.error || 'Retry failed');
+      }
+      onAnalysisComplete(finalJob.result as AnalysisRun);
+    } catch (err: any) {
+      setError(err.message || 'Retry failed');
     } finally {
       setRunning(false);
     }
@@ -244,15 +296,41 @@ export function AnalysisPanel({
 
             {error && <div className="error-banner">{error}</div>}
 
-            <button
-              className="btn btn-primary"
-              style={{ width: '100%' }}
-              onClick={handleRunPipeline}
-              disabled={running}
-            >
-              <Play size={13} />
-              {running ? 'Running Async Pipeline...' : 'Analyze AOI & Reconstruct 3D Twin'}
-            </button>
+            <div className="field-row" style={{ gap: 6 }}>
+              <button
+                className="btn btn-primary"
+                style={{ flex: 1 }}
+                onClick={handleRunPipeline}
+                disabled={running || userRole === 'viewer'}
+                title={userRole === 'viewer' ? 'Viewer role is read-only' : 'Launch async AOI analysis'}
+              >
+                <Play size={13} />
+                {running ? 'Running Async Pipeline...' : 'Analyze AOI & Reconstruct 3D Twin'}
+              </button>
+              {running && analysisJob && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ borderColor: 'rgba(244,63,94,0.4)', color: '#fda4af' }}
+                  onClick={handleCancelAnalysisJob}
+                  disabled={Boolean(analysisJob.cancel_requested)}
+                  title="Cancel running job"
+                >
+                  <XCircle size={13} /> Cancel
+                </button>
+              )}
+              {!running && analysisJob && (analysisJob.status === 'failed' || analysisJob.status === 'cancelled') && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ borderColor: 'rgba(56,189,248,0.45)', color: '#7dd3fc' }}
+                  onClick={handleRetryAnalysisJob}
+                  title="Retry job with same parameters"
+                >
+                  <RotateCcw size={13} /> Retry
+                </button>
+              )}
+            </div>
 
             {running && analysisJob && (
               <div style={{ marginTop: 8 }}>
@@ -525,21 +603,21 @@ export function AnalysisPanel({
               <a
                 className="btn"
                 style={{ flex: 1, textDecoration: 'none' }}
-                href={`${API_BASE}/api/analysis/runs/${activeRun.id}/report?format=markdown`}
+                href={appendAuthToken(`/api/analysis/runs/${activeRun.id}/report?format=markdown`)}
               >
                 <Download size={12} /> Markdown
               </a>
               <a
                 className="btn"
                 style={{ flex: 1, textDecoration: 'none' }}
-                href={`${API_BASE}/api/analysis/runs/${activeRun.id}/report?format=html`}
+                href={appendAuthToken(`/api/analysis/runs/${activeRun.id}/report?format=html`)}
               >
                 <Download size={12} /> HTML/PDF
               </a>
               <a
                 className="btn"
                 style={{ flex: 1, textDecoration: 'none' }}
-                href={`${API_BASE}/api/analysis/runs/${activeRun.id}/report?format=json`}
+                href={appendAuthToken(`/api/analysis/runs/${activeRun.id}/report?format=json`)}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -579,12 +657,17 @@ export function AnalysisPanel({
               <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 8 }}>
                 Evaluates on held-out <code>validation</code> split of <code>hotosm/vhr-building-segmentation</code>.
               </div>
+              {userRole !== 'admin' && (
+                <div style={{ fontSize: 11, color: '#fbbf24', marginBottom: 8 }}>
+                  Admin role required to trigger held-out model evaluation or fine-tuning jobs.
+                </div>
+              )}
               <div className="field-row">
                 <button
                   className="btn"
                   style={{ flex: 1, fontSize: 11 }}
                   onClick={() => handleRunBenchmark('pretrained')}
-                  disabled={evalRunning}
+                  disabled={evalRunning || userRole !== 'admin'}
                 >
                   {evalRunning ? 'Running...' : 'Eval Pretrained'}
                 </button>
@@ -592,7 +675,7 @@ export function AnalysisPanel({
                   className="btn"
                   style={{ flex: 1, fontSize: 11 }}
                   onClick={() => handleRunBenchmark('finetuned')}
-                  disabled={evalRunning || !mlStatus?.model?.finetuned_onnx_available}
+                  disabled={evalRunning || userRole !== 'admin' || !mlStatus?.model?.finetuned_onnx_available}
                 >
                   Eval Fine-Tuned
                 </button>
@@ -655,7 +738,8 @@ export function AnalysisPanel({
                 className="btn btn-primary"
                 style={{ width: '100%' }}
                 onClick={handleTriggerFinetune}
-                disabled={ftRunning}
+                disabled={ftRunning || userRole !== 'admin'}
+                title={userRole !== 'admin' ? 'Admin role required for PyTorch fine-tuning' : 'Run PyTorch MPS fine-tuning'}
               >
                 {ftRunning ? 'Training on Apple MPS / CPU...' : 'Fine-Tune DINOv3-S on VHR + AOIs'}
               </button>

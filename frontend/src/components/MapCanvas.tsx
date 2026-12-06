@@ -9,7 +9,7 @@ import {
 } from 'terra-draw';
 import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter';
 
-import { API_BASE, api } from '../api/client';
+import { appendAuthToken, api } from '../api/client';
 import type { AOI, AnalysisRun, GeoJSONPolygon, MapLayerState } from '../types/geospatial';
 import type { DrawMode } from './CoordinateSearchPanel';
 
@@ -503,7 +503,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
         const b = activeRun.imagery.bounds_wgs84;
         map.addSource('cv-mask-overlay', {
           type: 'image',
-          url: `${API_BASE}${activeRun.mask_preview_url}`,
+          url: appendAuthToken(activeRun.mask_preview_url),
           coordinates: [
             [b.west, b.north],
             [b.east, b.north],

@@ -12,6 +12,40 @@ class CoordinateQuery(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0, description="WGS84 longitude in decimal degrees")
 
 
+class UserRegister(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=8, max_length=128)
+    full_name: str = Field(..., min_length=2, max_length=200)
+    organization: str | None = Field(default=None, max_length=200)
+
+    @field_validator("email")
+    @classmethod
+    def check_email(cls, v: str) -> str:
+        val = v.strip().lower()
+        if "@" not in val or "." not in val.split("@")[-1]:
+            raise ValueError("Invalid email address format")
+        return val
+
+
+class UserLogin(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class UserOut(BaseModel):
+    id: str
+    email: str
+    full_name: str
+    organization: str | None
+    role: str
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
 class CoordinateParseRequest(BaseModel):
     raw_input: str = Field(..., min_length=3, max_length=120)
 

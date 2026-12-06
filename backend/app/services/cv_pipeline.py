@@ -148,14 +148,10 @@ def run_segmentation_and_vectorization(
         poly_wgs_simp = shapely_transform(to_wgs_from_utm.transform, poly_utm_simp)
 
         # Compute mean CV probability and aerial roof surface visual metrics inside footprint
-        poly_px_mask = np.zeros((h, w), dtype=np.uint8)
-        with rasterio.open(imagery_meta["mosaic_geotiff_path"]) as src:
-            from rasterio.features import rasterize
-
-            poly_3857_s = shapely_transform(to_3857.transform, poly_wgs_simp)
-            poly_px_mask = rasterize(
-                [(poly_3857_s, 1)], out_shape=(h, w), transform=src.transform, fill=0, dtype="uint8"
-            )
+        poly_3857_s = shapely_transform(to_3857.transform, poly_wgs_simp)
+        poly_px_mask = rasterize(
+            [(poly_3857_s, 1)], out_shape=(h, w), transform=transform, fill=0, dtype="uint8"
+        )
         pix_sel = poly_px_mask == 1
         mean_conf = float(np.mean(prob_map[pix_sel])) if np.any(pix_sel) else float(thresh)
         roof_visual = _analyze_roof_visual_surface(rgb_f, pix_sel)

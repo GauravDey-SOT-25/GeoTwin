@@ -5,13 +5,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import ensure_project_access, get_current_user, require_roles
 from app.models.spatial import GeographicArea, Project, User
 from app.schemas.schemas import AOICreate, AOIOut, AOIUpdate, ProjectCreate, ProjectOut
 from app.services.geocoding import compute_polygon_metrics
 
 router = APIRouter(prefix="/api", tags=["projects"])
-
-DEFAULT_USER_ID = "00000000-0000-0000-0000-000000000001"
 
 
 def _area_to_out(area: GeographicArea) -> AOIOut:
@@ -32,8 +31,11 @@ def _area_to_out(area: GeographicArea) -> AOIOut:
 
 
 @router.get("/projects", response_model=list[ProjectOut])
-def list_projects(db: Session = Depends(get_db)):
-    rows = db.execute(select(Project).order_by(Project.updated_at.desc())).scalars().all()
+def list_projects(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    q = select(Project).order_by(Project.updated_at.desc())
+    if user.role != "admin":
+        q = q.where(Project.user_id == user.id)
+    rows = db.execute(q).scalars().all()
     counts = dict(
         db.execute(select(GeographicArea.project_id, func.count(GeographicArea.id)).group_by(GeographicArea.project_id)).all()
     )
@@ -53,23 +55,15 @@ def list_projects(db: Session = Depends(get_db)):
 
 
 @router.post("/projects", response_model=ProjectOut)
-def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
-    if not db.get(User, DEFAULT_USER_ID):
-        db.add(
-            User(
-                id=DEFAULT_USER_ID,
-                email="analyst@geotwin.local",
-                full_name="Default Geospatial Analyst",
-                organization="GeoTwin Research Workspace",
-                role="analyst",
-            )
-        )
-        db.flush()
-
+def create_project(
+    payload: ProjectCreate,
+    user: User = Depends(require_roles("analyst", "admin")),
+    db: Session = Depends(get_db),
+):
     clat = payload.center_lat if payload.center_lat is not None else 0.0
     clon = payload.center_lon if payload.center_lon is not None else 0.0
     proj = Project(
-        user_id=DEFAULT_USER_ID,
+        user_id=user.id,
         name=payload.name.strip(),
         description=payload.description,
         center_point=Point(clon, clat).wkt,
@@ -92,20 +86,24 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
 
 
 @router.delete("/projects/{project_id}")
-def delete_project(project_id: str, db: Session = Depends(get_db)):
-    proj = db.get(Project, project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Project not found")
+def delete_project(
+    project_id: str,
+    user: User = Depends(require_roles("analyst", "admin")),
+    db: Session = Depends(get_db),
+):
+    proj = ensure_project_access(db, project_id, user, write=True)
     db.delete(proj)
     db.commit()
     return {"deleted": True, "project_id": project_id}
 
 
 @router.get("/projects/{project_id}/aois", response_model=list[AOIOut])
-def list_project_aois(project_id: str, db: Session = Depends(get_db)):
-    proj = db.get(Project, project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Project not found")
+def list_project_aois(
+    project_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    ensure_project_access(db, project_id, user, write=False)
     areas = db.execute(
         select(GeographicArea).where(GeographicArea.project_id == project_id).order_by(GeographicArea.created_at.desc())
     ).scalars().all()
@@ -113,10 +111,12 @@ def list_project_aois(project_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/aois", response_model=AOIOut)
-def create_aoi(payload: AOICreate, db: Session = Depends(get_db)):
-    proj = db.get(Project, payload.project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Project not found")
+def create_aoi(
+    payload: AOICreate,
+    user: User = Depends(require_roles("analyst", "admin")),
+    db: Session = Depends(get_db),
+):
+    ensure_project_access(db, payload.project_id, user, write=True)
 
     geom_dict = payload.geometry.model_dump()
     metrics = compute_polygon_metrics(geom_dict)
@@ -143,10 +143,16 @@ def create_aoi(payload: AOICreate, db: Session = Depends(get_db)):
 
 
 @router.patch("/aois/{aoi_id}", response_model=AOIOut)
-def update_aoi(aoi_id: str, payload: AOIUpdate, db: Session = Depends(get_db)):
+def update_aoi(
+    aoi_id: str,
+    payload: AOIUpdate,
+    user: User = Depends(require_roles("analyst", "admin")),
+    db: Session = Depends(get_db),
+):
     area = db.get(GeographicArea, aoi_id)
     if not area:
         raise HTTPException(status_code=404, detail="Geographic area not found")
+    ensure_project_access(db, area.project_id, user, write=True)
 
     if payload.name is not None:
         area.name = payload.name.strip()
@@ -171,10 +177,15 @@ def update_aoi(aoi_id: str, payload: AOIUpdate, db: Session = Depends(get_db)):
 
 
 @router.delete("/aois/{aoi_id}")
-def delete_aoi(aoi_id: str, db: Session = Depends(get_db)):
+def delete_aoi(
+    aoi_id: str,
+    user: User = Depends(require_roles("analyst", "admin")),
+    db: Session = Depends(get_db),
+):
     area = db.get(GeographicArea, aoi_id)
     if not area:
         raise HTTPException(status_code=404, detail="Geographic area not found")
+    ensure_project_access(db, area.project_id, user, write=True)
     db.delete(area)
     db.commit()
     return {"deleted": True, "aoi_id": aoi_id}

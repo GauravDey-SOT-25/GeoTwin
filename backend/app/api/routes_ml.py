@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal, get_db
-from app.models.spatial import Building, GeographicArea, ImageryAsset, ModelRegistry
+from app.core.security import get_current_user, require_roles
+from app.models.spatial import Building, GeographicArea, ImageryAsset, ModelRegistry, User
 from app.schemas.schemas import FineTuneRequest
 from app.services.job_manager import get_job_manager
 from ml.evaluate import evaluate_on_vhr_validation
@@ -20,7 +21,7 @@ router = APIRouter(prefix="/api/ml", tags=["ml"])
 
 
 @router.get("/status")
-def ml_status(db: Session = Depends(get_db)):
+def ml_status(_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     settings = get_settings()
     mgr = get_model_manager()
     manifest_path = settings.DATA_DIR / "training" / "latest_finetune_manifest.json"
@@ -61,7 +62,7 @@ def ml_status(db: Session = Depends(get_db)):
 
 
 @router.post("/load-model")
-def preload_cv_model():
+def preload_cv_model(_user: User = Depends(require_roles("admin"))):
     try:
         mgr = get_model_manager()
         mgr.load_onnx_session()
@@ -75,6 +76,7 @@ def evaluate_model(
     model_variant: Literal["pretrained", "finetuned"] = Query(default="pretrained"),
     max_samples: int = Query(default=16, ge=4, le=100),
     split: Literal["validation", "test"] = Query(default="validation"),
+    _user: User = Depends(require_roles("admin")),
 ):
     try:
         return evaluate_on_vhr_validation(
@@ -139,7 +141,11 @@ def _record_finetuned_model(db: Session, payload: FineTuneRequest, result: dict)
 
 
 @router.post("/finetune")
-def trigger_finetune(payload: FineTuneRequest, db: Session = Depends(get_db)):
+def trigger_finetune(
+    payload: FineTuneRequest,
+    _user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     region_samples = _collect_region_samples(db, payload)
     try:
         result = run_finetuning_job(
@@ -158,10 +164,14 @@ def trigger_finetune(payload: FineTuneRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/finetune-async")
-def trigger_finetune_async(payload: FineTuneRequest, db: Session = Depends(get_db)):
+def trigger_finetune_async(
+    payload: FineTuneRequest,
+    user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
     region_samples = _collect_region_samples(db, payload)
     jm = get_job_manager()
-    job_id = jm.create_job("ml_finetune", payload.dataset_id)
+    job_id = jm.create_job("ml_finetune", payload.dataset_id, user_id=user.id, payload_json=payload.model_dump())
 
     def _work(progress_cb):
         result = run_finetuning_job(

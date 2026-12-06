@@ -1,18 +1,75 @@
-import type { AOI, AnalysisRun, AsyncJobStatus, GeocodeResult, GeoJSONPolygon, Project } from '../types/geospatial';
+import type {
+  AOI,
+  AnalysisRun,
+  AsyncJobStatus,
+  AuthTokenResponse,
+  GeocodeResult,
+  GeoJSONPolygon,
+  Project,
+  UserInfo,
+} from '../types/geospatial';
 
 export const API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ||
   'http://127.0.0.1:8000';
 
+const TOKEN_STORAGE_KEY = 'geotwin_token';
+let onUnauthorizedCb: (() => void) | null = null;
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function setUnauthorizedHandler(cb: (() => void) | null): void {
+  onUnauthorizedCb = cb;
+}
+
+export function appendAuthToken(pathOrUrl: string | null | undefined): string {
+  if (!pathOrUrl) return '';
+  const full = pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')
+    ? pathOrUrl
+    : `${API_BASE}${pathOrUrl}`;
+  const token = getAuthToken();
+  if (!token) return full;
+  const sep = full.includes('?') ? '&' : '?';
+  return `${full}${sep}token=${encodeURIComponent(token)}`;
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string> | undefined) || {}),
+  };
+  if (token && !headers.Authorization) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers || {}),
-    },
     ...options,
+    headers,
   });
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
+      setAuthToken(null);
+      onUnauthorizedCb?.();
+    }
     let detail = `HTTP ${res.status}`;
     try {
       const errBody = await res.json();
@@ -27,6 +84,29 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<any>('/api/health'),
+
+  login: async (email: string, password: string): Promise<AuthTokenResponse> => {
+    const res = await request<AuthTokenResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    setAuthToken(res.access_token);
+    return res;
+  },
+  register: async (payload: {
+    email: string;
+    password: string;
+    full_name: string;
+    organization?: string;
+  }): Promise<AuthTokenResponse> => {
+    const res = await request<AuthTokenResponse>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setAuthToken(res.access_token);
+    return res;
+  },
+  me: () => request<UserInfo>('/api/auth/me'),
 
   listProjects: () => request<Project[]>('/api/projects'),
   createProject: (data: { name: string; description?: string; center_lat?: number; center_lon?: number }) =>
@@ -90,6 +170,15 @@ export const api = {
     }),
 
   getJob: (jobId: string) => request<AsyncJobStatus>(`/api/jobs/${jobId}`),
+  listJobs: () => request<AsyncJobStatus[]>('/api/jobs'),
+  cancelJob: (jobId: string) =>
+    request<{ job_id: string; status: string; cancel_requested: boolean }>(`/api/jobs/${jobId}/cancel`, {
+      method: 'POST',
+    }),
+  retryJob: (jobId: string) =>
+    request<{ job_id: string; status: string; retry_of: string }>(`/api/jobs/${jobId}/retry`, {
+      method: 'POST',
+    }),
   listAoiRuns: (aoiId: string) => request<AnalysisRun[]>(`/api/analysis/${aoiId}/runs`),
   getRun: (runId: string) => request<AnalysisRun>(`/api/analysis/runs/${runId}`),
 

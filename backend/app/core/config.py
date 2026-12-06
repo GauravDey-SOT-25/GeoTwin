@@ -22,6 +22,15 @@ class Settings(BaseSettings):
     API_PORT: int = 8000
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Security, Auth & Rate Limiting
+    APP_SECRET_KEY: str = "dev-local-secret-change-in-staging-and-production"
+    JWT_EXPIRY_MINUTES: int = Field(default=480, ge=5, le=10080)
+    RATE_LIMIT_PER_MINUTE: int = Field(default=240, ge=10, le=5000)
+    AUTH_RATE_LIMIT_PER_MINUTE: int = Field(default=30, ge=5, le=500)
+    HEAVY_RATE_LIMIT_PER_MINUTE: int = Field(default=20, ge=2, le=500)
+    MAX_REQUEST_BODY_BYTES: int = Field(default=2_097_152, ge=65536, le=20_971_520)
+    DEV_DEMO_PASSWORD: str = "GeoTwin!Local2026"
+
     # MySQL 8.0+ (InnoDB) Configuration
     MYSQL_HOST: str = "127.0.0.1"
     MYSQL_PORT: int = 3306

@@ -1,0 +1,78 @@
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import create_access_token, get_current_user, hash_password, verify_password
+from app.models.spatial import User
+from app.schemas.schemas import TokenOut, UserLogin, UserOut, UserRegister
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+@router.post("/register", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
+def register_user(payload: UserRegister, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    existing = db.execute(select(User).where(User.email == email)).scalars().first()
+    if existing:
+        raise HTTPException(status_code=409, detail="An account with this email already exists")
+
+    user = User(
+        email=email,
+        full_name=payload.full_name.strip(),
+        organization=payload.organization.strip() if payload.organization else None,
+        role="analyst",
+        password_hash=hash_password(payload.password),
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+
+    token = create_access_token(user)
+    return TokenOut(
+        access_token=token,
+        user=UserOut(
+            id=user.id,
+            email=user.email,
+            full_name=user.full_name,
+            organization=user.organization,
+            role=user.role,
+        ),
+    )
+
+
+@router.post("/login", response_model=TokenOut)
+def login_user(payload: UserLogin, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    user = db.execute(select(User).where(User.email == email)).scalars().first()
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
+
+    token = create_access_token(user)
+    return TokenOut(
+        access_token=token,
+        user=UserOut(
+            id=user.id,
+            email=user.email,
+            full_name=user.full_name,
+            organization=user.organization,
+            role=user.role,
+        ),
+    )
+
+
+@router.get("/me", response_model=UserOut)
+def get_me(user: User = Depends(get_current_user)):
+    return UserOut(
+        id=user.id,
+        email=user.email,
+        full_name=user.full_name,
+        organization=user.organization,
+        role=user.role,
+    )

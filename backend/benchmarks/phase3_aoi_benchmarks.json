@@ -1,0 +1,148 @@
+{
+  "benchmarks": [
+    {
+      "slug": "dense_urban_nyc",
+      "label": "Dense Urban Core (Midtown Manhattan, NY)",
+      "coordinates": {
+        "lat": 40.7484,
+        "lon": -73.9857
+      },
+      "utm_epsg": 32618,
+      "aoi_area_sqm": 22500.0,
+      "timings_sec": {
+        "imagery": 1.962,
+        "overpass": 12.082,
+        "cv_dinov3s_onnx": 8.462,
+        "dem_elevation": 1.833,
+        "safety": 0.008,
+        "reconstruction_3d": 0.065,
+        "total": 24.413
+      },
+      "imagery": {
+        "provider": "Esri World Imagery",
+        "zoom_level": 19,
+        "resolution_m_per_px": 0.2262,
+        "native_resolution_m": 0.1524,
+        "acquisition_date": "2024-03-14",
+        "tile_count": 12,
+        "tiles_requested": 12,
+        "tile_coverage_pct": 100.0,
+        "corner_residual_m": 0.0
+      },
+      "cv_segmentation": {
+        "execution_backend": "onnxruntime (CoreMLExecutionProvider) [pretrained]",
+        "chips_processed": 20,
+        "ms_per_chip": 423.11,
+        "cv_detected_count": 11,
+        "osm_documented_count": 19,
+        "fused_building_count": 20,
+        "building_coverage_pct": 13.18,
+        "mean_cv_confidence": 0.7047,
+        "in_situ_osm_comparison": null
+      },
+      "reconstruction_3d": {
+        "mesh_glb_bytes": 30376,
+        "building_count": 20,
+        "reference_ground_elevation_m": 14.81,
+        "elevation_provenance": "measured"
+      },
+      "process_peak_rss_mb": 907.67
+    },
+    {
+      "slug": "suburban_campus_ca",
+      "label": "Suburban / Institutional Campus (Mountain View, CA)",
+      "coordinates": {
+        "lat": 37.422,
+        "lon": -122.0841
+      },
+      "utm_epsg": 32610,
+      "aoi_area_sqm": 28900.0,
+      "timings_sec": {
+        "imagery": 0.214,
+        "overpass": 39.219,
+        "cv_dinov3s_onnx": 4.058,
+        "dem_elevation": 0.006,
+        "safety": 0.001,
+        "reconstruction_3d": 0.028,
+        "total": 43.529
+      },
+      "imagery": {
+        "provider": "Esri World Imagery",
+        "zoom_level": 19,
+        "resolution_m_per_px": 0.2371,
+        "native_resolution_m": 0.0762,
+        "acquisition_date": "2024-11-28",
+        "tile_count": 16,
+        "tiles_requested": 16,
+        "tile_coverage_pct": 100.0,
+        "corner_residual_m": 0.0
+      },
+      "cv_segmentation": {
+        "execution_backend": "onnxruntime (CoreMLExecutionProvider) [pretrained]",
+        "chips_processed": 25,
+        "ms_per_chip": 162.33,
+        "cv_detected_count": 13,
+        "osm_documented_count": 0,
+        "fused_building_count": 13,
+        "building_coverage_pct": 8.11,
+        "mean_cv_confidence": 0.6628,
+        "in_situ_osm_comparison": null
+      },
+      "reconstruction_3d": {
+        "mesh_glb_bytes": 25952,
+        "building_count": 13,
+        "reference_ground_elevation_m": 5.57,
+        "elevation_provenance": "measured"
+      },
+      "process_peak_rss_mb": 907.67
+    },
+    {
+      "slug": "low_density_rural_ca",
+      "label": "Low-Density / Edge Parcel (Davis, CA)",
+      "coordinates": {
+        "lat": 38.5449,
+        "lon": -121.7405
+      },
+      "utm_epsg": 32610,
+      "aoi_area_sqm": 28900.0,
+      "timings_sec": {
+        "imagery": 1.819,
+        "overpass": 38.87,
+        "cv_dinov3s_onnx": 3.051,
+        "dem_elevation": 1.634,
+        "safety": 0.002,
+        "reconstruction_3d": 0.032,
+        "total": 45.408
+      },
+      "imagery": {
+        "provider": "Esri World Imagery",
+        "zoom_level": 19,
+        "resolution_m_per_px": 0.2335,
+        "native_resolution_m": 0.31,
+        "acquisition_date": "2026-01-24",
+        "tile_count": 12,
+        "tiles_requested": 12,
+        "tile_coverage_pct": 100.0,
+        "corner_residual_m": 0.0
+      },
+      "cv_segmentation": {
+        "execution_backend": "onnxruntime (CoreMLExecutionProvider) [pretrained]",
+        "chips_processed": 20,
+        "ms_per_chip": 152.53,
+        "cv_detected_count": 15,
+        "osm_documented_count": 0,
+        "fused_building_count": 15,
+        "building_coverage_pct": 24.09,
+        "mean_cv_confidence": 0.7418,
+        "in_situ_osm_comparison": null
+      },
+      "reconstruction_3d": {
+        "mesh_glb_bytes": 31692,
+        "building_count": 15,
+        "reference_ground_elevation_m": 16.08,
+        "elevation_provenance": "measured"
+      },
+      "process_peak_rss_mb": 907.67
+    }
+  ]
+}
