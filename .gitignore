@@ -20,6 +20,9 @@ models/
 backups/
 backend/data/
 backend/models/
+!backend/app/models/
+!backend/app/models/**
+backend/app/models/__pycache__/
 *.ckpt
 *.onnx
 *.pt
