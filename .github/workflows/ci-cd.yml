@@ -31,8 +31,6 @@ jobs:
       APP_ENV: development
       APP_SECRET_KEY: ci-ephemeral-secret-key-with-at-least-32-chars
       ONNX_EXECUTION_PROVIDER: cpu
-      PREFER_MPS: "false"
-      PREFER_CUDA: "false"
       MYSQL_HOST: 127.0.0.1
       MYSQL_PORT: 3306
       MYSQL_USER: geotwin
