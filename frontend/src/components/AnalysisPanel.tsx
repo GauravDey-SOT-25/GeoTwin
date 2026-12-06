@@ -13,7 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 
-import { appendAuthToken, api } from '../api/client';
+import { api, resolveAssetUrl } from '../api/client';
 import type { AOI, AnalysisRun, AsyncJobStatus, ProvenanceType } from '../types/geospatial';
 
 interface AnalysisPanelProps {
@@ -603,21 +603,21 @@ export function AnalysisPanel({
               <a
                 className="btn"
                 style={{ flex: 1, textDecoration: 'none' }}
-                href={appendAuthToken(`/api/analysis/runs/${activeRun.id}/report?format=markdown`)}
+                href={resolveAssetUrl(activeRun.report_urls?.markdown || `/api/analysis/runs/${activeRun.id}/report?format=markdown`)}
               >
                 <Download size={12} /> Markdown
               </a>
               <a
                 className="btn"
                 style={{ flex: 1, textDecoration: 'none' }}
-                href={appendAuthToken(`/api/analysis/runs/${activeRun.id}/report?format=html`)}
+                href={resolveAssetUrl(activeRun.report_urls?.html || `/api/analysis/runs/${activeRun.id}/report?format=html`)}
               >
                 <Download size={12} /> HTML/PDF
               </a>
               <a
                 className="btn"
                 style={{ flex: 1, textDecoration: 'none' }}
-                href={appendAuthToken(`/api/analysis/runs/${activeRun.id}/report?format=json`)}
+                href={resolveAssetUrl(activeRun.report_urls?.json || `/api/analysis/runs/${activeRun.id}/report?format=json`)}
                 target="_blank"
                 rel="noreferrer"
               >

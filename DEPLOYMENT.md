@@ -1,73 +1,141 @@
 # GeoTwin 3D Deployment & Operations Guide
 
-## 1. Architecture & Components
-- **Frontend**: React 18 + TypeScript + Vite + MapLibre GL JS + CesiumJS + Three.js (`frontend/`)
-- **Backend API**: FastAPI + SQLAlchemy 2 + PyMySQL + GDAL/Rasterio/GeoPandas + ONNX Runtime / PyTorch (`backend/`)
-- **Database**: MySQL 8.0+ with InnoDB spatial columns (`SRID 4326`, `SPATIAL INDEX`) in `geospatial_intelligence` (`database/`, `backend/alembic/`)
+## 1. Separated Cloud Production Architecture
 
-## 2. Environment Separation & Secrets Management
-Three environment templates are provided in Git:
-- `.env.development.example`
-- `.env.staging.example`
-- `.env.production.example`
+```
+┌─────────────────────────────────────┐
+│   Vercel Static CDN (HTTPS)         │  frontend/ (React + Vite + CesiumJS + Three.js)
+│   - vercel.json security headers    │
+└──────────────────┬──────────────────┘
+                   │ HTTPS + CORS Allowlist + Authorization: Bearer JWT
+                   ▼
+┌─────────────────────────────────────┐
+│   FastAPI API Server (HTTPS Proxy)  │  backend/app/main.py (Uvicorn workers)
+│   - FORCE_HTTPS=true, TRUSTED_HOSTS │  - /api/health/live, /api/health/ready, /api/metrics
+│   - Short-lived scoped ?sig= (120s) │  - Enqueues async_jobs (JOB_EXECUTION_MODE=external_worker)
+└─────────┬──────────────────┬────────┘
+          │                  │
+          ▼                  ▼
+┌───────────────────┐  ┌──────────────────────────────────────┐
+│ Managed MySQL 8+  │  │ Persistent Async ML Worker           │
+│ (InnoDB SRID 4326)│◄─┤ backend/worker.py (`python -m worker`)│
+│ - TLS via         │  │ - Atomic claim (FOR UPDATE SKIP LOCKED)│
+│   MYSQL_SSL_CA    │  │ - DINOv3-S ONNX / PyTorch MPS/CPU     │
+│ - Least-privilege │  │ - Terrarium DEM + Overpass + GLB mesh │
+└───────────────────┘  └──────────────────┬───────────────────┘
+                                          ▼
+                       ┌──────────────────────────────────────┐
+                       │ Scalable Object Storage / Shared Vol │
+                       │ - S3 / R2 / MinIO / GCS (`s3://...`) │
+                       │ - Local FS (`/app/data`) w/ pruning   │
+                       └──────────────────────────────────────┘
+```
 
-Never commit `.env`, `backend/.env`, `backups/`, `.pt`/`.onnx`/`.glb` binaries, or `HF_TOKEN`.
-Before external deployment:
-1. Generate a strong signing secret:
-   ```bash
-   openssl rand -hex 64
-   ```
-   Assign it to `APP_SECRET_KEY`.
-2. Leave `DEV_DEMO_PASSWORD` empty in staging and production (`APP_ENV=staging` / `APP_ENV=production` skips dev demo password seeding automatically).
-3. Restrict `CORS_ORIGINS` strictly to exact deployed frontend origins (comma-separated, no wildcard `*`).
+---
 
-## 3. MySQL 8.0+ Setup & Alembic Migrations
-For bare-metal / MySQL Workbench deployments:
-1. Provision a dedicated least-privilege MySQL application account scoped solely to `geospatial_intelligence.*`:
+## 2. Environment Separation & Startup Fail-Fast Guards
+
+Three environment templates are tracked in Git:
+- `.env.development.example` — local workstation dev (`APP_ENV=development`, `JOB_EXECUTION_MODE=in_process`).
+- `.env.staging.example` — staging cloud or multi-process validation (`APP_ENV=staging`, `JOB_EXECUTION_MODE=external_worker`, `FORCE_HTTPS=true`, `LOG_FORMAT=json`).
+- `.env.production.example` — production (`APP_ENV=production`, `DEV_DEMO_PASSWORD=`, `ASSET_STORAGE_BACKEND=s3`).
+
+Startup (`Settings.validate_runtime_security()`) **refuses to boot** in `staging`/`production` if:
+- `APP_SECRET_KEY` is still the dev placeholder, contains `CHANGE_ME`, or is `< 32` characters.
+- `CORS_ORIGINS` is empty or contains `*`.
+- `MYSQL_PASSWORD` equals `"password"`.
+- `DEV_DEMO_PASSWORD` is non-empty when `APP_ENV=production`.
+
+In `staging` and `production`, default demo accounts (`analyst@geotwin.local`, `admin@geotwin.local`) are **never seeded**. Provision explicit operators via:
+```bash
+cd backend && source .venv/bin/activate
+ADMIN_PASSWORD='StrongUniqueAdminPassword!' python scripts/create_admin.py \
+  --email ops@your-org.com --name "GeoTwin Ops Admin" --role admin
+```
+
+---
+
+## 3. Scoped Signed Asset URLs vs. Session JWTs
+
+- Long-lived session JWTs are accepted **exclusively** in the `Authorization: Bearer <token>` header and are explicitly rejected in URL query parameters (`?token=...`).
+- Binary artifacts (`/api/files/artifact`), `.glb` meshes (`/api/analysis/runs/{id}/mesh`), and assessment reports (`/api/analysis/runs/{id}/report`) accept either `Authorization: Bearer` or short-lived, domain-separated, single-resource HMAC-SHA256 `?sig=` tokens (default TTL `120s`, refreshable via `POST /api/files/sign`).
+
+---
+
+## 4. Managed MySQL 8.0+ Setup, Migrations & Least Privilege
+
+1. Create a dedicated application user scoped only to `geospatial_intelligence.*`:
    ```sql
-   CREATE USER 'geotwin'@'127.0.0.1' IDENTIFIED BY 'STRONG_PASSWORD_HERE';
+   CREATE USER 'geotwin'@'%' IDENTIFIED BY 'STRONG_RANDOM_PASSWORD';
    GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW, TRIGGER, LOCK TABLES
-     ON geospatial_intelligence.* TO 'geotwin'@'127.0.0.1';
+     ON geospatial_intelligence.* TO 'geotwin'@'%';
    FLUSH PRIVILEGES;
    ```
-2. Apply SQL scripts cleanly through MySQL Workbench or run Alembic migrations from `backend/`:
-   - `database/01_create_schema.sql`
-   - `database/02_spatial_queries_and_views.sql`
-   - `database/03_phase3_auth_jobs.sql`
-   - `database/04_phase3_indexes.sql`
-   Or via Alembic:
+2. Set `MYSQL_SSL_CA=/path/to/ca-certificate.pem` to enforce TLS to managed MySQL.
+3. Run Alembic migrations before launching API/worker replicas:
    ```bash
    cd backend && source .venv/bin/activate
    alembic upgrade head
    ```
 
-## 4. Local Bare-Metal Run (Apple Silicon Optimized)
-```bash
-# Terminal 1: FastAPI Backend (uses CoreML / MPS on Apple Silicon)
-cd backend && source .venv/bin/activate
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+---
 
-# Terminal 2: Frontend Dev Server or Production Preview
-cd frontend && npm install && npm run build && npm run preview -- --host 127.0.0.1 --port 5173
-```
+## 5. Cloud Staging Provider Setup
 
-## 5. Containerized Deployment (`docker-compose.yml`)
-On any host with Docker Engine & Compose v2 installed:
+### Frontend (Vercel)
+1. Import repository in Vercel with Root Directory set to `frontend`.
+2. `frontend/vercel.json` configures Vite SPA rewrites and security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
+3. Add Environment Variable in Vercel Project Settings:
+   - `VITE_API_BASE_URL=https://api-staging.your-domain.com`
+
+### Backend API & ML Worker (Railway / Fly.io / Cloud Run / VM)
+1. Build two services from `backend/Dockerfile` sharing object storage (`S3_*`) or a shared network volume (`/app/data`, `/app/models`):
+   - **API service:** `sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"` with readiness probe on `/api/health/ready`.
+   - **Worker service:** `python -m worker` with `JOB_EXECUTION_MODE=external_worker` and `WORKER_JOB_TIMEOUT_SECONDS=600`.
+2. Set `CORS_ORIGINS=https://your-vercel-staging-url.vercel.app`, `FORCE_HTTPS=true`, `LOG_FORMAT=json`, `APP_SECRET_KEY=$(openssl rand -hex 64)`, and `HF_TOKEN` (optional; deterministic local reporting remains active when unset).
+
+---
+
+## 6. Docker & macOS Prerequisites
+
+On Linux CI or Docker Desktop hosts, launch the full 4-service stack (`mysql`, `backend`, `worker`, `frontend`):
 ```bash
-cp .env.production.example .env
-# Populate MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD, APP_SECRET_KEY, CORS_ORIGINS, VITE_API_BASE_URL
+cp .env.staging.example .env
+# Populate real secrets in .env (excluded from Git)
 docker compose up -d --build
 ```
-- MySQL initializes from `database/*.sql` on first volume creation and exposes a healthcheck.
-- Backend runs `alembic upgrade head` prior to `uvicorn` startup and recovers any interrupted `async_jobs`.
-- Frontend serves the Vite production bundle via hardened Nginx (`frontend/nginx.conf`).
+> **macOS Host Note:** On the local development Mac where Docker Desktop CLI (`docker` / `docker-compose`) is not installed, install Docker Desktop or OrbStack (`brew install --cask docker`) before running container builds. Local bare-metal Apple Silicon (`arm64`) execution runs natively via `uvicorn app.main:app`, `python -m worker`, and Vite `npm run preview`.
 
-> **Apple Silicon Note**: Linux containers do not expose macOS CoreML/MPS hardware acceleration; containerized backend runs ONNX Runtime on CPU unless deployed on GPU-enabled hosts.
+---
 
-## 6. Frontend Static Hosting on Vercel + GPU/Docker Backend
-The `frontend/` directory includes `vercel.json` with SPA rewrites and HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`). Set `VITE_API_BASE_URL` in Vercel Project Settings to your public HTTPS FastAPI endpoint and add that Vercel URL to `CORS_ORIGINS` on the backend.
+## 7. Operational Monitoring, Asset Retention & Backup/Restore Runbook
 
-## 7. Data Provider Licensing, Attribution & Quotas
-- **Esri World Imagery**: Tile caching respects `TILE_CACHE_TTL_SECONDS` (12–24h bounded disk TTL) and surfaces provider attribution (`Esri World Imagery` / sensor metadata) in UI and reports.
-- **OpenStreetMap / Overpass & Nominatim**: Enforces `GEOCODER_USER_AGENT`, bounded padding (~35 m), disk TTL caching, retry + multi-mirror fallback, and `© OpenStreetMap contributors (ODbL 1.0)` attribution.
-- **Hugging Face (`hotosm/dinov3s-buildings` & `hotosm/vhr-building-segmentation`)**: Preserves upstream license (`MIT` / ODbL-compliant dataset attribution) in `model_registry` and downloadable reports.
+- **Probes & Telemetry:**
+  - `GET /api/health/live` (process alive)
+  - `GET /api/health/ready` (MySQL connectivity + writable storage + pool metrics; returns `503` if degraded)
+  - `GET /api/metrics` (admin-only HTTP request counters, p50/p95 latencies, DB pool checkout stats, `async_jobs` queue state, disk storage usage)
+- **Cache & Asset Pruning:**
+  ```bash
+  cd backend && source .venv/bin/activate
+  python scripts/prune_assets.py              # Dry-run report
+  python scripts/prune_assets.py --apply      # Delete files older than ASSET_RETENTION_DAYS / CACHE_MAX_SIZE_MB
+  ```
+- **Automated MySQL Backups & Verified Restoration:**
+  ```bash
+  # Create compressed backup + .sha256 sidecar (14-day rotation)
+  ./backend/scripts/backup_db.sh
+
+  # Non-destructive restore verification into disposable temp DB
+  ./backend/scripts/restore_db.sh --verify backups/geospatial_intelligence_<STAMP>.sql.gz
+
+  # Full target database restore (explicit confirmation required)
+  ./backend/scripts/restore_db.sh --target geospatial_intelligence --yes backups/geospatial_intelligence_<STAMP>.sql.gz
+  ```
+
+---
+
+## 8. Licensing, Privacy & Compliance
+- **Esri World Imagery:** Attribution and native acquisition metadata preserved in MySQL and UI; disk cache bounded by `TILE_CACHE_TTL_SECONDS` and `CACHE_MAX_SIZE_MB`.
+- **OpenStreetMap / Overpass & Nominatim:** `GEOCODER_USER_AGENT`, mirror fallback, and `© OpenStreetMap contributors (ODbL 1.0)` preserved.
+- **Hugging Face (`hotosm/dinov3s-buildings` & `hotosm/vhr-building-segmentation`):** Attribution & license retained in `model_registry` and downloadable reports.
+- **Safety Policy:** Covert access / physical vulnerability inference remains blocked by `llm_orchestrator._check_policy_guardrail`.

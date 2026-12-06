@@ -169,9 +169,13 @@ def trigger_finetune_async(
     user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    region_samples = _collect_region_samples(db, payload)
     jm = get_job_manager()
     job_id = jm.create_job("ml_finetune", payload.dataset_id, user_id=user.id, payload_json=payload.model_dump())
+
+    if get_settings().JOB_EXECUTION_MODE == "external_worker":
+        return {"job_id": job_id, "status": "queued", "execution_mode": "external_worker"}
+
+    region_samples = _collect_region_samples(db, payload)
 
     def _work(progress_cb):
         result = run_finetuning_job(

@@ -2,8 +2,15 @@ import time
 from fastapi.testclient import TestClient
 import pytest
 
-from app.core.config import get_settings
-from app.core.security import create_access_token, decode_access_token, hash_password, verify_password
+from app.core.config import Settings, get_settings
+from app.core.security import (
+    create_access_token,
+    create_scoped_asset_token,
+    decode_access_token,
+    hash_password,
+    verify_password,
+    verify_scoped_asset_token,
+)
 from app.main import create_app
 from app.models.spatial import User
 from app.services.storage import AssetStorageService
@@ -86,4 +93,75 @@ def test_sliding_window_rate_limit_enforced(monkeypatch):
             assert 429 in statuses
     finally:
         monkeypatch.delenv("AUTH_RATE_LIMIT_PER_MINUTE", raising=False)
+        get_settings.cache_clear()
+
+
+def test_scoped_asset_tokens_isolated_from_session_jwt():
+    dummy_user = User(id="u-2", email="asset@geotwin.local", full_name="Asset User", role="analyst")
+    asset_sig = create_scoped_asset_token(user_id=dummy_user.id, scope="mesh", resource="run-123", ttl_seconds=60)
+    claims = verify_scoped_asset_token(asset_sig, expected_scope="mesh", expected_resource="run-123")
+    assert claims["uid"] == "u-2"
+
+    # Cross-scope and cross-resource rejected
+    with pytest.raises(ValueError):
+        verify_scoped_asset_token(asset_sig, expected_scope="report", expected_resource="run-123")
+    with pytest.raises(ValueError):
+        verify_scoped_asset_token(asset_sig, expected_scope="mesh", expected_resource="run-999")
+
+    # Asset sig cannot be presented as session JWT, nor session JWT as asset sig
+    session_jwt = create_access_token(dummy_user)
+    with pytest.raises(ValueError):
+        verify_scoped_asset_token(session_jwt, expected_scope="mesh", expected_resource="run-123")
+
+
+def test_staging_production_runtime_security_validators_and_https(monkeypatch):
+    # Weak secret rejected in staging
+    with pytest.raises(ValueError, match="APP_SECRET_KEY"):
+        Settings(
+            APP_ENV="staging",
+            APP_SECRET_KEY="short",
+            CORS_ORIGINS="https://staging.geotwin.example.com",
+        ).validate_runtime_security()
+
+    # Wildcard CORS rejected in production
+    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+        Settings(
+            APP_ENV="production",
+            APP_SECRET_KEY="a" * 48,
+            CORS_ORIGINS="*",
+            DEV_DEMO_PASSWORD="",
+        ).validate_runtime_security()
+
+    # Non-empty DEV_DEMO_PASSWORD rejected in production
+    with pytest.raises(ValueError, match="DEV_DEMO_PASSWORD"):
+        Settings(
+            APP_ENV="production",
+            APP_SECRET_KEY="a" * 48,
+            CORS_ORIGINS="https://app.geotwin.example.com",
+            DEV_DEMO_PASSWORD="should-be-empty",
+        ).validate_runtime_security()
+
+    # Valid staging app with FORCE_HTTPS redirects http X-Forwarded-Proto (exempting /api/health*)
+    monkeypatch.setenv("APP_ENV", "staging")
+    monkeypatch.setenv("APP_SECRET_KEY", "x" * 48)
+    monkeypatch.setenv("CORS_ORIGINS", "https://staging.geotwin.example.com")
+    monkeypatch.setenv("FORCE_HTTPS", "true")
+    monkeypatch.setenv("DEV_DEMO_PASSWORD", "")
+    get_settings.cache_clear()
+    try:
+        test_app = create_app()
+        with TestClient(test_app, follow_redirects=False) as client:
+            health = client.get("/api/health/live", headers={"X-Forwarded-Proto": "http"})
+            assert health.status_code == 200
+
+            plain = client.get("/api/projects", headers={"X-Forwarded-Proto": "http"})
+            assert plain.status_code == 308
+            assert plain.headers["location"].startswith("https://")
+
+            secure = client.get("/api/projects", headers={"X-Forwarded-Proto": "https"})
+            assert secure.status_code == 401
+            assert "max-age=" in secure.headers.get("Strict-Transport-Security", "")
+    finally:
+        for k in ("APP_ENV", "APP_SECRET_KEY", "CORS_ORIGINS", "FORCE_HTTPS", "DEV_DEMO_PASSWORD"):
+            monkeypatch.delenv(k, raising=False)
         get_settings.cache_clear()

@@ -3,7 +3,7 @@ import * as Cesium from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
 import { Box, Download, Globe } from 'lucide-react';
 
-import { appendAuthToken } from '../api/client';
+import { resolveAssetUrl } from '../api/client';
 import type { AnalysisRun, ProvenanceType, TwinBuilding } from '../types/geospatial';
 import { ThreeMeshStudio } from './ThreeMeshStudio';
 
@@ -289,7 +289,7 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
 
             {run.mesh_download_url && (
               <a
-                href={appendAuthToken(run.mesh_download_url)}
+                href={resolveAssetUrl(run.mesh_download_url)}
                 className="btn btn-primary"
                 style={{ width: '100%', marginTop: 8, textDecoration: 'none' }}
               >

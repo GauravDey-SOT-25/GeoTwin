@@ -22,6 +22,14 @@ def test_auth_required_and_cross_user_isolation():
         analyst_headers = _login(client, "analyst@geotwin.local", settings.DEV_DEMO_PASSWORD)
         admin_headers = _login(client, "admin@geotwin.local", settings.DEV_DEMO_PASSWORD)
 
+        # Verify health/live, health/ready, and admin-only /api/metrics
+        assert client.get("/api/health/live").status_code == 200
+        assert client.get("/api/health/ready").status_code == 200
+        assert client.get("/api/metrics", headers=analyst_headers).status_code == 403
+        m_res = client.get("/api/metrics", headers=admin_headers)
+        assert m_res.status_code == 200
+        assert "http" in m_res.json() and "db_pool" in m_res.json()
+
         # Register a second distinct analyst
         other_email = f"peer-{uuid.uuid4().hex[:8]}@geotwin.local"
         reg = client.post(
@@ -190,15 +198,32 @@ def test_full_live_pipeline_overpass_dinov3s_3d_mysql_persistence():
         assert sp_res.status_code == 200
         assert len(sp_res.json()["buildings"]) >= 1
 
-        # Verify downloadable GLB mesh & Markdown/HTML reports work with both header and ?token=
-        mesh_res = client.get(f"{run['mesh_download_url']}?token={token}")
+        # Verify short-lived scoped ?sig= GLB download works cleanly without long-lived JWT in URL
+        assert "sig=" in run["mesh_download_url"]
+        mesh_res = client.get(run["mesh_download_url"])
         assert mesh_res.status_code == 200
         assert mesh_res.content[:4] == b"glTF"
         assert len(mesh_res.content) > 100
 
+        # Legacy ?token=<session_jwt> in query string must be rejected with 401
+        legacy_reject = client.get(f"/api/analysis/runs/{run['id']}/mesh?token={token}")
+        assert legacy_reject.status_code == 401
+
+        # Verify scoped signed report URL + Bearer report download + on-demand /api/files/sign
+        rep_signed = client.get(run["report_urls"]["markdown"])
+        assert rep_signed.status_code == 200
+        assert "hotosm/dinov3s-buildings" in rep_signed.text
+
         rep_md = client.get(f"/api/analysis/runs/{run['id']}/report?format=markdown", headers=headers)
         assert rep_md.status_code == 200
-        assert "hotosm/dinov3s-buildings" in rep_md.text
+
+        sign_res = client.post(
+            "/api/files/sign",
+            headers=headers,
+            json={"scope": "mesh", "resource": run["id"], "base_path": f"/api/analysis/runs/{run['id']}/mesh"},
+        )
+        assert sign_res.status_code == 200
+        assert client.get(sign_res.json()["signed_url"]).status_code == 200
 
         # Clean up test project
         del_res = client.delete(f"/api/projects/{proj['id']}", headers=headers)

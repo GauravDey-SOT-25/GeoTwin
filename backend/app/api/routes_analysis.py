@@ -3,13 +3,23 @@ from typing import Any, Callable
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel
 from shapely import wkt as shapely_wkt
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box as shapely_box, mapping, shape
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import SessionLocal, get_db
-from app.core.security import ensure_project_access, get_current_user, get_current_user_flexible, require_roles
+from app.core.security import (
+    bearer_scheme,
+    ensure_project_access,
+    get_current_user,
+    require_roles,
+    resolve_scoped_asset_user,
+    sign_asset_url,
+)
 from app.models.spatial import (
     AnalysisResult,
     Building,
@@ -47,8 +57,31 @@ def _serialize_run(
     area: GeographicArea | None = None,
     imagery: ImageryAsset | None = None,
     recon: Reconstruction3D | None = None,
+    viewer_user_id: str | None = None,
 ) -> dict[str, Any]:
     img_meta = (imagery.metadata_json or {}) if imagery else {}
+
+    def _artifact_url(uri: str | None) -> str | None:
+        if not uri:
+            return None
+        if viewer_user_id:
+            return sign_asset_url("/api/files/artifact", viewer_user_id, "artifact", uri, {"path": uri})
+        return f"/api/files/artifact?path={uri}"
+
+    mesh_url: str | None = None
+    if recon and recon.mesh_storage_uri:
+        base_mesh = f"/api/analysis/runs/{run.id}/mesh"
+        mesh_url = sign_asset_url(base_mesh, viewer_user_id, "mesh", run.id) if viewer_user_id else base_mesh
+
+    report_urls: dict[str, str] | None = None
+    if viewer_user_id:
+        base_rep = f"/api/analysis/runs/{run.id}/report"
+        report_urls = {
+            "markdown": sign_asset_url(base_rep, viewer_user_id, "report", run.id, {"format": "markdown"}),
+            "html": sign_asset_url(base_rep, viewer_user_id, "report", run.id, {"format": "html"}),
+            "json": sign_asset_url(base_rep, viewer_user_id, "report", run.id, {"format": "json"}),
+        }
+
     return {
         "id": run.id,
         "aoi_id": run.area_id,
@@ -81,7 +114,7 @@ def _serialize_run(
             "native_resolution_m": img_meta.get("native_resolution_m"),
             "positional_accuracy_m": img_meta.get("positional_accuracy_m"),
             "georeferencing_verification": img_meta.get("georeferencing_verification"),
-            "mosaic_preview_url": f"/api/files/artifact?path={imagery.mosaic_preview_uri}",
+            "mosaic_preview_url": _artifact_url(imagery.mosaic_preview_uri),
             "attribution": imagery.attribution,
         }
         if imagery
@@ -94,13 +127,10 @@ def _serialize_run(
         "safety_assessment": run.safety_assessment_json,
         "reconstruction_3d": recon.scene_payload_json if recon else {},
         "llm_report": run.llm_report_json,
-        "mask_preview_url": f"/api/files/artifact?path={run.mask_preview_uri}" if run.mask_preview_uri else None,
-        "probability_preview_url": (
-            f"/api/files/artifact?path={run.probability_preview_uri}" if run.probability_preview_uri else None
-        ),
-        "mesh_download_url": (
-            f"/api/analysis/runs/{run.id}/mesh" if (recon and recon.mesh_storage_uri) else None
-        ),
+        "mask_preview_url": _artifact_url(run.mask_preview_uri),
+        "probability_preview_url": _artifact_url(run.probability_preview_uri),
+        "mesh_download_url": mesh_url,
+        "report_urls": report_urls,
         "created_at": run.created_at.isoformat(),
     }
 
@@ -110,6 +140,7 @@ async def _execute_analysis_pipeline(
     payload: AnalysisRequest,
     db: Session,
     progress_cb: Callable[[int, str, str], None] | None = None,
+    viewer_user_id: str | None = None,
 ) -> dict[str, Any]:
     area = db.get(GeographicArea, aoi_id)
     if not area:
@@ -324,7 +355,7 @@ async def _execute_analysis_pipeline(
 
     db.commit()
     db.refresh(run)
-    return _serialize_run(run, area=area, imagery=img_record, recon=recon_record)
+    return _serialize_run(run, area=area, imagery=img_record, recon=recon_record, viewer_user_id=viewer_user_id)
 
 
 @router.post("/analysis/{aoi_id}/run")
@@ -339,7 +370,7 @@ async def run_full_aoi_analysis(
         raise HTTPException(status_code=404, detail="Geographic area not found")
     ensure_project_access(db, area.project_id, user, write=True)
     try:
-        return await _execute_analysis_pipeline(aoi_id, payload, db)
+        return await _execute_analysis_pipeline(aoi_id, payload, db, viewer_user_id=user.id)
     except HTTPException:
         raise
     except ValueError as exc:
@@ -363,15 +394,25 @@ async def run_aoi_analysis_async(
     jm = get_job_manager()
     job_id = jm.create_job("aoi_analysis", aoi_id, user_id=user.id, payload_json=payload.model_dump())
 
+    settings = get_settings()
+    if settings.JOB_EXECUTION_MODE == "external_worker":
+        return {"job_id": job_id, "status": "queued", "aoi_id": aoi_id, "execution_mode": "external_worker"}
+
     async def _coro(progress_cb: Callable[[int, str, str], None]) -> dict[str, Any]:
         session = SessionLocal()
         try:
-            return await _execute_analysis_pipeline(aoi_id, payload, session, progress_cb=progress_cb)
+            return await _execute_analysis_pipeline(
+                aoi_id,
+                payload,
+                session,
+                progress_cb=progress_cb,
+                viewer_user_id=user.id,
+            )
         finally:
             session.close()
 
     jm.launch_async_coro(job_id, _coro)
-    return {"job_id": job_id, "status": "queued", "aoi_id": aoi_id}
+    return {"job_id": job_id, "status": "queued", "aoi_id": aoi_id, "execution_mode": "in_process"}
 
 
 @router.get("/jobs")
@@ -427,15 +468,24 @@ async def retry_job(job_id: str, user: User = Depends(require_roles("analyst", "
         retry_count=int(old.get("retry_count", 0)) + 1,
     )
 
+    if get_settings().JOB_EXECUTION_MODE == "external_worker":
+        return {"job_id": new_job_id, "status": "queued", "retry_of": job_id, "execution_mode": "external_worker"}
+
     async def _coro(progress_cb: Callable[[int, str, str], None]) -> dict[str, Any]:
         session = SessionLocal()
         try:
-            return await _execute_analysis_pipeline(aoi_id, payload, session, progress_cb=progress_cb)
+            return await _execute_analysis_pipeline(
+                aoi_id,
+                payload,
+                session,
+                progress_cb=progress_cb,
+                viewer_user_id=user.id,
+            )
         finally:
             session.close()
 
     jm.launch_async_coro(new_job_id, _coro)
-    return {"job_id": new_job_id, "status": "queued", "retry_of": job_id}
+    return {"job_id": new_job_id, "status": "queued", "retry_of": job_id, "execution_mode": "in_process"}
 
 
 @router.get("/analysis/{aoi_id}/runs")
@@ -451,7 +501,7 @@ def list_aoi_runs(aoi_id: str, user: User = Depends(get_current_user), db: Sessi
     for r in runs:
         img = db.get(ImageryAsset, r.imagery_asset_id) if r.imagery_asset_id else None
         rec = db.get(Reconstruction3D, r.reconstruction_id) if r.reconstruction_id else None
-        out.append(_serialize_run(r, area=area, imagery=img, recon=rec))
+        out.append(_serialize_run(r, area=area, imagery=img, recon=rec, viewer_user_id=user.id))
     return out
 
 
@@ -465,7 +515,7 @@ def get_analysis_run(run_id: str, user: User = Depends(get_current_user), db: Se
         ensure_project_access(db, area.project_id, user, write=False)
     img = db.get(ImageryAsset, run.imagery_asset_id) if run.imagery_asset_id else None
     rec = db.get(Reconstruction3D, run.reconstruction_id) if run.reconstruction_id else None
-    return _serialize_run(run, area=area, imagery=img, recon=rec)
+    return _serialize_run(run, area=area, imagery=img, recon=rec, viewer_user_id=user.id)
 
 
 @router.patch("/buildings/{building_id}")
@@ -590,13 +640,46 @@ async def query_llm_orchestrator(
     return await generate_llm_reasoning(context, payload.question)
 
 
+class SignAssetRequest(BaseModel):
+    scope: str
+    resource: str
+    base_path: str
+    extra_params: dict[str, str] | None = None
+
+
+@router.post("/files/sign")
+def issue_signed_asset_url(
+    payload: SignAssetRequest,
+    user: User = Depends(get_current_user),
+):
+    """Issue a short-lived resource-scoped URL signature without exposing long-lived JWTs."""
+    signed = sign_asset_url(
+        base_path=payload.base_path,
+        user_id=user.id,
+        scope=payload.scope,
+        resource=payload.resource,
+        extra_params=payload.extra_params,
+    )
+    return {"signed_url": signed, "expires_in_seconds": get_settings().ASSET_SIGNING_TTL_SECONDS}
+
+
 @router.get("/analysis/runs/{run_id}/report")
 def download_report(
     run_id: str,
     format: str = Query(default="markdown", pattern="^(json|markdown|html)$"),
-    user: User = Depends(get_current_user_flexible),
+    sig: str | None = Query(default=None),
+    token: str | None = Query(default=None),
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ):
+    user = resolve_scoped_asset_user(
+        scope="report",
+        resource=run_id,
+        sig=sig,
+        legacy_token=token,
+        creds=creds,
+        db=db,
+    )
     run = db.get(AnalysisResult, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Analysis result not found")
@@ -605,7 +688,7 @@ def download_report(
         ensure_project_access(db, area.project_id, user, write=False)
     img = db.get(ImageryAsset, run.imagery_asset_id) if run.imagery_asset_id else None
     rec = db.get(Reconstruction3D, run.reconstruction_id) if run.reconstruction_id else None
-    data = _serialize_run(run, area=area, imagery=img, recon=rec)
+    data = _serialize_run(run, area=area, imagery=img, recon=rec, viewer_user_id=user.id)
 
     if format == "json":
         return data
@@ -624,9 +707,19 @@ def download_report(
 @router.get("/analysis/runs/{run_id}/mesh")
 def download_mesh(
     run_id: str,
-    user: User = Depends(get_current_user_flexible),
+    sig: str | None = Query(default=None),
+    token: str | None = Query(default=None),
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
 ):
+    user = resolve_scoped_asset_user(
+        scope="mesh",
+        resource=run_id,
+        sig=sig,
+        legacy_token=token,
+        creds=creds,
+        db=db,
+    )
     run = db.get(AnalysisResult, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Analysis result not found")
@@ -643,7 +736,21 @@ def download_mesh(
 
 
 @router.get("/files/artifact")
-def get_artifact_image(path: str = Query(...), _user: User = Depends(get_current_user_flexible)):
+def get_artifact_image(
+    path: str = Query(...),
+    sig: str | None = Query(default=None),
+    token: str | None = Query(default=None),
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+):
+    resolve_scoped_asset_user(
+        scope="artifact",
+        resource=path,
+        sig=sig,
+        legacy_token=token,
+        creds=creds,
+        db=db,
+    )
     target = AssetStorageService().resolve_safe_path(path)
     if not target:
         raise HTTPException(status_code=404, detail="Artifact not found")

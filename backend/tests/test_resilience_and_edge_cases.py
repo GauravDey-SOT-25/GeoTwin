@@ -146,3 +146,22 @@ def test_concurrent_authenticated_requests():
         with ThreadPoolExecutor(max_workers=6) as pool:
             codes = list(pool.map(_hit, range(12)))
         assert all(c == 200 for c in codes)
+
+
+def test_external_worker_atomic_job_claim():
+    from worker import GracefulWorker
+
+    jm = AsyncJobManager()
+    jid = jm.create_job("aoi_analysis", "aoi-worker-claim", user_id="00000000-0000-0000-0000-000000000001")
+    try:
+        worker = GracefulWorker(once=True)
+        claimed = worker.claim_next_job()
+        assert claimed is not None
+        assert claimed["status"] == "running"
+        assert claimed["stage"] == "claimed"
+    finally:
+        with SessionLocal() as db:
+            row = db.get(AsyncJob, jid)
+            if row:
+                db.delete(row)
+            db.commit()

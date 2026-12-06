@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 import logging
+from typing import Any
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -17,6 +18,10 @@ class Base(DeclarativeBase):
 
 settings = get_settings()
 
+_connect_args: dict[str, Any] = {}
+if settings.MYSQL_SSL_CA:
+    _connect_args["ssl"] = {"ca": settings.MYSQL_SSL_CA}
+
 engine = create_engine(
     settings.sqlalchemy_database_url,
     poolclass=QueuePool,
@@ -24,6 +29,7 @@ engine = create_engine(
     max_overflow=settings.MYSQL_MAX_OVERFLOW,
     pool_recycle=settings.MYSQL_POOL_RECYCLE,
     pool_pre_ping=True,
+    connect_args=_connect_args,
     echo=False,
     future=True,
 )
@@ -58,13 +64,18 @@ def transaction_scope() -> Generator[Session, None, None]:
 
 def init_db() -> None:
     """
-    Ensure MySQL database `geospatial_intelligence` exists, create all InnoDB spatial tables
-    if not already present (via MySQL Workbench or Alembic), and seed default records.
+    Ensure MySQL database `geospatial_intelligence` exists (in development), verify InnoDB
+    schema tables, and seed base registry records (dev demo users ONLY in development).
     """
     from app.models import spatial  # noqa: F401
 
-    if not settings.DATABASE_URL:
-        server_engine = create_engine(settings.sqlalchemy_server_url, pool_pre_ping=True, future=True)
+    if not settings.DATABASE_URL and settings.APP_ENV == "development":
+        server_engine = create_engine(
+            settings.sqlalchemy_server_url,
+            pool_pre_ping=True,
+            connect_args=_connect_args,
+            future=True,
+        )
         try:
             with server_engine.begin() as conn:
                 conn.execute(
@@ -78,7 +89,7 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
     _seed_defaults()
-    logger.info("MySQL 8.0+ (InnoDB) geospatial_intelligence schema verified.")
+    logger.info("MySQL 8.0+ (InnoDB) geospatial_intelligence schema verified (env=%s).", settings.APP_ENV)
 
 
 def _seed_defaults() -> None:
@@ -86,21 +97,23 @@ def _seed_defaults() -> None:
     from app.models.spatial import ModelRegistry, User
 
     with transaction_scope() as db:
-        analyst = db.get(User, "00000000-0000-0000-0000-000000000001")
-        if not analyst:
-            analyst = User(
-                id="00000000-0000-0000-0000-000000000001",
-                email="analyst@geotwin.local",
-                full_name="Default Geospatial Analyst",
-                organization="GeoTwin Research Workspace",
-                role="analyst",
-                password_hash=hash_password(settings.DEV_DEMO_PASSWORD) if settings.APP_ENV == "development" else None,
-            )
-            db.add(analyst)
-        elif settings.APP_ENV == "development" and not analyst.password_hash:
-            analyst.password_hash = hash_password(settings.DEV_DEMO_PASSWORD)
-
+        # Strictly seed demo analyst/admin accounts ONLY in local development
         if settings.APP_ENV == "development":
+            analyst = db.get(User, "00000000-0000-0000-0000-000000000001")
+            if not analyst:
+                db.add(
+                    User(
+                        id="00000000-0000-0000-0000-000000000001",
+                        email="analyst@geotwin.local",
+                        full_name="Default Geospatial Analyst",
+                        organization="GeoTwin Research Workspace",
+                        role="analyst",
+                        password_hash=hash_password(settings.DEV_DEMO_PASSWORD),
+                    )
+                )
+            elif not analyst.password_hash:
+                analyst.password_hash = hash_password(settings.DEV_DEMO_PASSWORD)
+
             admin = db.get(User, "00000000-0000-0000-0000-000000000002")
             if not admin:
                 db.add(
@@ -134,6 +147,19 @@ def _seed_defaults() -> None:
             )
 
 
+def get_pool_metrics() -> dict[str, Any]:
+    try:
+        pool = engine.pool
+        return {
+            "pool_size": pool.size(),
+            "checked_in": pool.checkedin(),
+            "checked_out": pool.checkedout(),
+            "overflow": pool.overflow(),
+        }
+    except Exception:
+        return {}
+
+
 def check_db_health() -> dict:
     try:
         with engine.connect() as conn:
@@ -145,6 +171,7 @@ def check_db_health() -> dict:
             "engine": str(eng),
             "database": str(db_name),
             "mysql_version": str(ver),
+            "tls_configured": bool(settings.MYSQL_SSL_CA),
         }
     except Exception as exc:
         return {"status": "error", "detail": str(exc)}

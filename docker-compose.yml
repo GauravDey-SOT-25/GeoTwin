@@ -30,7 +30,9 @@ services:
     env_file:
       - .env
     environment:
-      APP_ENV: ${APP_ENV:-production}
+      APP_ENV: ${APP_ENV:-staging}
+      JOB_EXECUTION_MODE: ${JOB_EXECUTION_MODE:-external_worker}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       DATA_DIR: /app/data
@@ -41,11 +43,44 @@ services:
       - geotwin_data:/app/data
       - geotwin_models:/app/models
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health/ready"]
       interval: 20s
       timeout: 5s
       retries: 5
       start_period: 25s
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["python", "-m", "worker"]
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-staging}
+      JOB_EXECUTION_MODE: external_worker
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      DATA_DIR: /app/data
+      MODEL_CACHE_DIR: /app/models
+    volumes:
+      - geotwin_data:/app/data
+      - geotwin_models:/app/models
+    deploy:
+      resources:
+        limits:
+          memory: 4G
 
   frontend:
     build:

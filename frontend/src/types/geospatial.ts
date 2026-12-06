@@ -248,6 +248,11 @@ export interface AnalysisRun {
   mask_preview_url: string | null;
   probability_preview_url: string | null;
   mesh_download_url: string | null;
+  report_urls?: {
+    markdown: string;
+    html: string;
+    json: string;
+  } | null;
   created_at: string;
 }
 

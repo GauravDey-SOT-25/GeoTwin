@@ -9,8 +9,9 @@ interface AuthModalProps {
   sessionNotice?: string | null;
 }
 
-const DEV_DEMO_PASSWORD =
-  (import.meta.env.VITE_DEV_DEMO_PASSWORD as string | undefined) || 'GeoTwin!Local2026';
+const DEV_DEMO_PASSWORD = import.meta.env.DEV
+  ? ((import.meta.env.VITE_DEV_DEMO_PASSWORD as string | undefined) || 'GeoTwin!Local2026')
+  : '';
 
 export function AuthModal({ onAuthenticated, sessionNotice }: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
@@ -44,6 +45,7 @@ export function AuthModal({ onAuthenticated, sessionNotice }: AuthModalProps) {
   }
 
   async function handleDevQuickSignIn(devEmail: string) {
+    if (!import.meta.env.DEV || !DEV_DEMO_PASSWORD) return;
     setBusy(true);
     setError(null);
     try {

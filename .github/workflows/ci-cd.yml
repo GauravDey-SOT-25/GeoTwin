@@ -1,0 +1,136 @@
+name: GeoTwin 3D CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, staging]
+  pull_request:
+    branches: [main, staging]
+  workflow_dispatch:
+
+jobs:
+  backend-ci:
+    name: Backend Tests & MySQL Migrations
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci_root_password_123
+          MYSQL_DATABASE: geospatial_intelligence
+          MYSQL_USER: geotwin
+          MYSQL_PASSWORD: ci_app_password_strong_987
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci_root_password_123 --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      APP_ENV: development
+      APP_SECRET_KEY: ci-ephemeral-secret-key-with-at-least-32-chars
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: 3306
+      MYSQL_USER: geotwin
+      MYSQL_PASSWORD: ci_app_password_strong_987
+      MYSQL_DATABASE: geospatial_intelligence
+      HF_HUB_DISABLE_XET: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install System Geospatial Libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdal-bin libgdal-dev libgeos-dev libproj-dev
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install Backend Dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Validate Alembic Migrations
+        working-directory: backend
+        run: |
+          alembic upgrade head
+          alembic current
+
+      - name: Run Deterministic Backend Unit, Security, and Resilience Suites
+        working-directory: backend
+        run: |
+          pytest -v -k "not test_full_live_pipeline_overpass_dinov3s_3d_mysql_persistence"
+
+  frontend-ci:
+    name: Frontend TypeScript & Vite Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: TypeScript Type Check & Production Build
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: https://api-staging.example.com
+        run: |
+          npx tsc --noEmit
+          npm run build
+          if grep -rq "GeoTwin!Local2026" dist/; then
+            echo "ERROR: Dev password literal leaked into production dist/"
+            exit 1
+          fi
+
+  docker-validate:
+    name: Validate Dockerfiles & Compose Configuration
+    runs-on: ubuntu-latest
+    needs: [backend-ci, frontend-ci]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Compose Schema
+        env:
+          MYSQL_PASSWORD: dummy_ci_password
+          MYSQL_ROOT_PASSWORD: dummy_ci_root_password
+        run: docker compose config -q
+
+      - name: Build Frontend Docker Image
+        run: docker build -t geotwin-frontend:ci ./frontend
+
+      - name: Build Backend Docker Image
+        run: docker build -t geotwin-backend:ci ./backend
+
+  staging-smoke-check:
+    name: Post-Deploy Staging Smoke Test
+    runs-on: ubuntu-latest
+    needs: [docker-validate]
+    if: github.event_name == 'workflow_dispatch' || (github.ref == 'refs/heads/staging' && vars.STAGING_API_URL != '')
+    steps:
+      - name: Verify Staging API Readiness & Security Headers
+        env:
+          STAGING_API_URL: ${{ vars.STAGING_API_URL }}
+          STAGING_FRONTEND_URL: ${{ vars.STAGING_FRONTEND_URL }}
+        run: |
+          if [[ -z "$STAGING_API_URL" ]]; then
+            echo "Skipping smoke check: STAGING_API_URL repository variable is not set."
+            exit 0
+          fi
+          curl -fsSI "$STAGING_API_URL/api/health/ready"
+          if [[ -n "$STAGING_FRONTEND_URL" ]]; then
+            curl -fsSI "$STAGING_FRONTEND_URL" | grep -qi "x-frame-options"
+          fi

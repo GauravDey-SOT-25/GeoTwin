@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
-import { appendAuthToken } from '../api/client';
+import { resolveAssetUrl } from '../api/client';
 import type { AnalysisRun } from '../types/geospatial';
 
 interface ThreeMeshStudioProps {
@@ -66,7 +66,7 @@ export function ThreeMeshStudio({ run }: ThreeMeshStudioProps) {
     const loader = new GLTFLoader();
     setLoadError(null);
     loader.load(
-      appendAuthToken(run.mesh_download_url),
+      resolveAssetUrl(run.mesh_download_url),
       (gltf) => {
         const root = gltf.scene;
         // Trimesh exports Z-up ENU; rotate -90 deg around X to align with Three.js Y-up

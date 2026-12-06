@@ -40,15 +40,12 @@ export function setUnauthorizedHandler(cb: (() => void) | null): void {
   onUnauthorizedCb = cb;
 }
 
-export function appendAuthToken(pathOrUrl: string | null | undefined): string {
+export function resolveAssetUrl(pathOrUrl: string | null | undefined): string {
   if (!pathOrUrl) return '';
-  const full = pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')
-    ? pathOrUrl
-    : `${API_BASE}${pathOrUrl}`;
-  const token = getAuthToken();
-  if (!token) return full;
-  const sep = full.includes('?') ? '&' : '?';
-  return `${full}${sep}token=${encodeURIComponent(token)}`;
+  if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) {
+    return pathOrUrl;
+  }
+  return `${API_BASE}${pathOrUrl}`;
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
@@ -107,6 +104,11 @@ export const api = {
     return res;
   },
   me: () => request<UserInfo>('/api/auth/me'),
+  signAsset: (scope: string, resource: string, base_path: string, extra_params?: Record<string, string>) =>
+    request<{ signed_url: string; expires_in_seconds: number }>('/api/files/sign', {
+      method: 'POST',
+      body: JSON.stringify({ scope, resource, base_path, extra_params }),
+    }),
 
   listProjects: () => request<Project[]>('/api/projects'),
   createProject: (data: { name: string; description?: string; center_lat?: number; center_lon?: number }) =>
