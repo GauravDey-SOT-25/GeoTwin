@@ -96,29 +96,36 @@ ADMIN_PASSWORD='StrongUniqueAdminPassword!' python scripts/create_admin.py \
    - `VITE_API_BASE_URL=https://api-staging.your-domain.com`
 
 ### Backend API & Persistent ML Worker (`ONNX_EXECUTION_PROVIDER=cpu` / `cuda`)
-1. Deploy two services built from `backend/Dockerfile`:
+> **Why Backend Must NOT Deploy to Vercel:** FastAPI + GDAL + PyTorch + ONNX Runtime + model dependencies exceed Vercel's 500 MB Serverless Function limit (`LAMBDA_SIZE_EXCEEDED: 6,348.32 MB` when CUDA wheels are included). Vercel is dedicated exclusively to `frontend/` (`dist/`), while `backend/Dockerfile` uses CPU-only PyTorch wheels (`https://download.pytorch.org/whl/cpu`) and deploys as independent Docker containers on Railway.
+
+1. Create a Railway project with **3 services** inside private networking:
+   - **MySQL 8.4 (`mysql` template):** InnoDB with `SRID 4326` spatial support; connect API/Worker via `DATABASE_URL` / private host `${{MySQL.MYSQLHOST}}` + TLS where supported.
    - **API service (`backend/railway.api.toml`):** `sh -c 'alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 2'` with readiness probe `/api/health/ready`.
    - **Worker service (`backend/railway.worker.toml`):** `python -m worker` with `JOB_EXECUTION_MODE=external_worker` and `ONNX_EXECUTION_PROVIDER=cpu` (or `cuda` on GPU instances).
-2. Configure identical shared environment variables on both services:
+2. Configure identical shared environment variables on both API & Worker services:
    - `APP_ENV=staging`, `FORCE_HTTPS=true`, `LOG_FORMAT=json`
    - `CORS_ORIGINS=https://your-vercel-staging-url.vercel.app`
    - `APP_SECRET_KEY=$(openssl rand -hex 64)`
-   - `DATABASE_URL` or `MYSQL_HOST/PORT/USER/PASSWORD/DATABASE` + `MYSQL_SSL_CA`
-   - `ASSET_STORAGE_BACKEND=s3`, `S3_BUCKET=...`, `S3_ENDPOINT_URL=...`, `S3_ACCESS_KEY_ID=...`, `S3_SECRET_ACCESS_KEY=...`
+   - `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` (and `MYSQL_SSL_CA` for external managed MySQL TLS)
+   - `ASSET_STORAGE_BACKEND=s3`, `S3_BUCKET=geotwin-assets-staging`, `S3_REGION=auto`, `S3_ENDPOINT_URL=https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`, `S3_ACCESS_KEY_ID=...`, `S3_SECRET_ACCESS_KEY=...`
+   - Configure an R2 CORS policy on the bucket allowing `GET, HEAD` from `https://your-vercel-staging-url.vercel.app` so CesiumJS / Three.js `.glb` and PNG artifacts follow `307` presigned URLs cleanly.
    - `HF_TOKEN` (optional; deterministic local reporting remains active when unset).
 
 ### GitHub Actions CI/CD Secrets & Variables Setup (via `gh` CLI)
-Once a GitHub remote is linked, configure deployment automation without storing secrets in Git:
+Once configured, CI deploys **only** `frontend/` to Vercel and `backend/` API + Worker to Railway:
 ```bash
 # Repository Variables (non-secret URLs & switches)
 gh variable set STAGING_DEPLOY_ENABLED --body "true"
 gh variable set STAGING_API_URL --body "https://api-staging.your-domain.com"
 gh variable set STAGING_FRONTEND_URL --body "https://your-vercel-staging-url.vercel.app"
+gh variable set RAILWAY_API_SERVICE --body "geotwin-api"
+gh variable set RAILWAY_WORKER_SERVICE --body "geotwin-worker"
 
 # Repository Secrets (never echoed or committed)
 gh secret set VERCEL_TOKEN
 gh secret set VERCEL_ORG_ID --body "team_DwiGWpW7E3pR6v6gvWfy0Z4W"
 gh secret set VERCEL_PROJECT_ID
+gh secret set RAILWAY_TOKEN
 gh secret set STAGING_DATABASE_URL
 gh secret set STAGING_APP_SECRET_KEY
 ```

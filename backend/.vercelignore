@@ -1,0 +1,3 @@
+# FastAPI + GDAL + PyTorch + ONNX exceeds Vercel's 500 MB Serverless Function limit.
+# Deploy backend exclusively as Docker services on Railway (`backend/railway.api.toml`, `backend/railway.worker.toml`).
+*

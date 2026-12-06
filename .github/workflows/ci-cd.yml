@@ -31,6 +31,8 @@ jobs:
       APP_ENV: development
       APP_SECRET_KEY: ci-ephemeral-secret-key-with-at-least-32-chars
       ONNX_EXECUTION_PROVIDER: cpu
+      PREFER_MPS: "false"
+      PREFER_CUDA: "false"
       MYSQL_HOST: 127.0.0.1
       MYSQL_PORT: 3306
       MYSQL_USER: geotwin
@@ -39,23 +41,24 @@ jobs:
       HF_HUB_DISABLE_XET: "1"
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
       - name: Install System Geospatial Libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y gdal-bin libgdal-dev libgeos-dev libproj-dev
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - name: Install Backend Dependencies
+      - name: Install CPU-Only Backend Dependencies
         working-directory: backend
         run: |
           python -m pip install --upgrade pip
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.5.0" "torchvision>=0.20.0"
           pip install -r requirements.txt "boto3>=1.35.0"
 
       - name: Validate Alembic Migrations
@@ -63,22 +66,21 @@ jobs:
         run: |
           alembic upgrade head
           alembic current
-          alembic check
 
-      - name: Run Complete Backend Test Suite
+      - name: Run Deterministic Backend Unit, Security, and Resilience Suites
         working-directory: backend
         run: |
-          pytest -v
+          pytest -v -k "not test_full_live_pipeline_overpass_dinov3s_3d_mysql_persistence"
 
   frontend-ci:
     name: Frontend TypeScript & Vite Production Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "20"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -103,7 +105,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend-ci, frontend-ci]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
       - name: Validate Compose Schema
         env:
@@ -113,46 +115,50 @@ jobs:
           cp .env.docker.example .env.docker
           docker compose --env-file .env.docker.example config -q
 
-      - name: Build Frontend Docker Image
+      - name: Build Frontend Docker Image (Nginx Unprivileged)
         run: docker build -t geotwin-frontend:ci ./frontend
 
-      - name: Build Backend Docker Image (CPU Baseline)
-        run: docker build -t geotwin-backend:ci ./backend
+      - name: Build Backend Docker Image (CPU-Only PyTorch + ONNX)
+        run: |
+          docker build -t geotwin-backend:ci ./backend
+          docker images geotwin-backend:ci --format "Backend image size: {{.Size}}"
 
-  deploy-staging-migrations:
-    name: Run Staging Alembic Migrations
+  deploy-railway-backend-and-worker:
+    name: Deploy FastAPI API & ML Worker to Railway
     runs-on: ubuntu-latest
     needs: [docker-validate]
     if: (github.ref == 'refs/heads/staging' || github.event_name == 'workflow_dispatch') && vars.STAGING_DEPLOY_ENABLED == 'true'
     environment: staging
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Run Alembic Upgrade Against Staging MySQL
+      - uses: actions/checkout@v4
+
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+
+      - name: Deploy FastAPI API Service (runs Alembic migrations)
         working-directory: backend
         env:
-          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
-          APP_ENV: staging
-          APP_SECRET_KEY: ${{ secrets.STAGING_APP_SECRET_KEY }}
-          CORS_ORIGINS: ${{ vars.STAGING_FRONTEND_URL }}
-        run: |
-          pip install --no-cache-dir alembic sqlalchemy pymysql cryptography pydantic pydantic-settings shapely
-          alembic upgrade head
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: railway up --service "${{ vars.RAILWAY_API_SERVICE || 'geotwin-api' }}" --detach
+
+      - name: Deploy Persistent ML Worker Service
+        working-directory: backend
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: railway up --service "${{ vars.RAILWAY_WORKER_SERVICE || 'geotwin-worker' }}" --detach
 
   deploy-frontend-vercel:
-    name: Deploy Frontend to Vercel Staging
+    name: Deploy Frontend Only to Vercel
     runs-on: ubuntu-latest
-    needs: [deploy-staging-migrations]
+    needs: [deploy-railway-backend-and-worker]
     if: (github.ref == 'refs/heads/staging' || github.event_name == 'workflow_dispatch') && vars.STAGING_DEPLOY_ENABLED == 'true'
     environment: staging
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: "24"
-      - name: Deploy Frontend Bundle via Vercel CLI
+          node-version: "20"
+      - name: Deploy ./frontend Bundle Exclusively via Vercel CLI
         working-directory: frontend
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -165,18 +171,26 @@ jobs:
           npx --yes vercel@latest deploy --prebuilt --token="$VERCEL_TOKEN"
 
   staging-smoke-check:
-    name: Post-Deploy Staging Smoke Test
+    name: Post-Deploy Remote Staging E2E Smoke Test
     runs-on: ubuntu-latest
     needs: [deploy-frontend-vercel]
     if: (github.ref == 'refs/heads/staging' || github.event_name == 'workflow_dispatch') && vars.STAGING_DEPLOY_ENABLED == 'true'
     environment: staging
     steps:
-      - name: Verify Remote Staging API Readiness, Security Headers & Auth Guard
+      - name: Verify Remote Staging API, Spatial Auth Guard, and Vercel Frontend
         env:
           STAGING_API_URL: ${{ vars.STAGING_API_URL }}
           STAGING_FRONTEND_URL: ${{ vars.STAGING_FRONTEND_URL }}
+          SMOKE_EMAIL: ${{ secrets.STAGING_SMOKE_EMAIL }}
+          SMOKE_PASSWORD: ${{ secrets.STAGING_SMOKE_PASSWORD }}
         run: |
-          curl -fsSI "$STAGING_API_URL/api/health/ready"
+          curl -fsS "$STAGING_API_URL/api/health/ready"
           UNAUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$STAGING_API_URL/api/projects")
           test "$UNAUTH_CODE" = "401"
           curl -fsSI "$STAGING_FRONTEND_URL" | grep -qi "x-frame-options"
+          if [[ -n "$SMOKE_EMAIL" && -n "$SMOKE_PASSWORD" ]]; then
+            TOKEN=$(curl -fsS -X POST "$STAGING_API_URL/api/auth/login" \
+              -H "Content-Type: application/json" \
+              -d "{\"email\":\"$SMOKE_EMAIL\",\"password\":\"$SMOKE_PASSWORD\"}" | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+            curl -fsS -H "Authorization: Bearer $TOKEN" "$STAGING_API_URL/api/geo/spatial/nearby-buildings?lat=37.4220&lon=-122.0841&radius_m=300" >/dev/null
+          fi

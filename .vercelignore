@@ -1,0 +1,7 @@
+# Vercel is exclusively for frontend/ (React + Vite). Never upload or bundle backend ML/GDAL assets.
+backend/
+database/
+backups/
+docker-compose.yml
+.env
+.env.*
