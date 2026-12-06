@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+backend/.env
+backend/.env.*
+
+# Data, caches, model weights, generated tiles, backups
+data/
+models/
+backups/
+backend/data/
+backend/models/
+*.ckpt
+*.onnx
+*.pt
+*.glb
+*.tif
+*.tiff
+*.parquet
+*.sql.bak
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# macOS & IDE
+.DS_Store
+.vscode/
+.idea/
