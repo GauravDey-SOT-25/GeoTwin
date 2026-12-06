@@ -109,7 +109,9 @@ jobs:
         env:
           MYSQL_PASSWORD: dummy_ci_password
           MYSQL_ROOT_PASSWORD: dummy_ci_root_password
-        run: docker compose --env-file .env.docker.example config -q
+        run: |
+          cp .env.docker.example .env.docker
+          docker compose --env-file .env.docker.example config -q
 
       - name: Build Frontend Docker Image
         run: docker build -t geotwin-frontend:ci ./frontend
