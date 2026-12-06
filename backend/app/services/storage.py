@@ -12,7 +12,8 @@ class AssetStorageService:
     """
     Object & filesystem storage abstraction for heavy satellite imagery mosaics,
     CV segmentation masks, model checkpoints, and generated 3D glTF meshes.
-    Keeps URIs, sizes, and SHA-256 checksums inside MySQL.
+    Supports durable S3-compatible storage (S3, Cloudflare R2, MinIO, GCS HMAC)
+    and local disk storage while storing URIs and SHA-256 checksums in MySQL.
     """
 
     def __init__(self) -> None:
@@ -66,25 +67,63 @@ class AssetStorageService:
             kwargs["aws_secret_access_key"] = self.settings.S3_SECRET_ACCESS_KEY
         return boto3.client(**kwargs)
 
+    @staticmethod
+    def _parse_s3_uri(s3_uri: str) -> tuple[str, str] | None:
+        if not s3_uri.startswith("s3://"):
+            return None
+        bucket, _, key = s3_uri[5:].partition("/")
+        if not bucket or not key:
+            return None
+        return bucket, key
+
     def _upload_s3_compatible(self, local_path: Path, key: str) -> None:
         client = self._s3_client()
         client.upload_file(str(local_path), self.settings.S3_BUCKET, key)
 
-    def generate_s3_presigned_url(self, s3_uri: str, expires_in: int = 120) -> str | None:
-        if not s3_uri.startswith("s3://"):
+    def generate_s3_presigned_url(self, s3_uri: str, expires_in: int | None = None) -> str | None:
+        parsed = self._parse_s3_uri(s3_uri)
+        if not parsed:
             return None
-        without_scheme = s3_uri[5:]
-        bucket, _, key = without_scheme.partition("/")
-        if not bucket or not key:
-            return None
+        bucket, key = parsed
+        ttl = expires_in or self.settings.ASSET_SIGNING_TTL_SECONDS
         client = self._s3_client()
         return client.generate_presigned_url(
             "get_object",
             Params={"Bucket": bucket, "Key": key},
-            ExpiresIn=expires_in,
+            ExpiresIn=ttl,
         )
 
+    def ensure_local_copy(self, uri_or_path: str, cache_subdir: str = "s3_cache") -> Path | None:
+        parsed = self._parse_s3_uri(uri_or_path)
+        if not parsed:
+            p = Path(uri_or_path)
+            return p if p.is_file() else None
+        bucket, key = parsed
+        safe_name = hashlib.sha256(uri_or_path.encode("utf-8")).hexdigest()[:16] + "_" + Path(key).name
+        dest_dir = (self.base_dir / cache_subdir).resolve()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / safe_name
+        if dest.is_file():
+            return dest
+        client = self._s3_client()
+        client.download_file(bucket, key, str(dest))
+        return dest if dest.is_file() else None
+
+    def resolve_download_target(self, uri_or_path: str) -> tuple[Path | None, str | None]:
+        """
+        Return either (local_path, None) for local artifacts or (None, presigned_s3_url)
+        for durable S3-compatible object storage artifacts.
+        """
+        if uri_or_path.startswith("s3://"):
+            ext = Path(uri_or_path).suffix.lower()
+            if ext not in ALLOWED_ARTIFACT_EXTENSIONS:
+                return None, None
+            return None, self.generate_s3_presigned_url(uri_or_path)
+        return self.resolve_safe_path(uri_or_path), None
+
     def resolve_safe_path(self, uri_or_path: str) -> Path | None:
+        if uri_or_path.startswith("s3://"):
+            return None
         raw = uri_or_path.replace("file://", "").strip()
         if not raw or ".." in Path(raw).parts:
             return None

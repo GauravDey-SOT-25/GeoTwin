@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any, Callable
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from shapely import wkt as shapely_wkt
@@ -161,6 +161,7 @@ async def _execute_analysis_pipeline(
     )
 
     tiff_info = storage.register_local_asset(imagery_meta["mosaic_geotiff_path"])
+    preview_info = storage.register_local_asset(imagery_meta["mosaic_preview_path"])
     b_wgs = imagery_meta["bounds_wgs84"]
     footprint_poly = shapely_box(b_wgs["west"], b_wgs["south"], b_wgs["east"], b_wgs["north"])
 
@@ -176,8 +177,8 @@ async def _execute_analysis_pipeline(
         footprint=footprint_poly.wkt,
         bounds_json=b_wgs,
         storage_backend=tiff_info["storage_backend"],
-        mosaic_geotiff_uri=imagery_meta["mosaic_geotiff_path"],
-        mosaic_preview_uri=imagery_meta["mosaic_preview_path"],
+        mosaic_geotiff_uri=tiff_info["uri"],
+        mosaic_preview_uri=preview_info["uri"],
         tiles_dir_uri=str(Path(imagery_meta["chips"][0]["path"]).parent) if imagery_meta["chips"] else None,
         file_size_bytes=tiff_info["size_bytes"],
         checksum_sha256=tiff_info["sha256"],
@@ -249,7 +250,7 @@ async def _execute_analysis_pipeline(
         elevation_provenance=twin_3d["elevation_provenance"],
         building_count=len(twin_3d["buildings"]),
         mesh_format="glb",
-        mesh_storage_uri=twin_3d.get("mesh_glb_path"),
+        mesh_storage_uri=mesh_info.get("uri") or twin_3d.get("mesh_glb_path"),
         mesh_size_bytes=mesh_info.get("size_bytes"),
         mesh_checksum_sha256=mesh_info.get("sha256"),
         scene_payload_json=twin_3d,
@@ -300,6 +301,9 @@ async def _execute_analysis_pipeline(
 
     active_model = db.execute(select(ModelRegistry).where(ModelRegistry.is_active == True)).scalars().first()  # noqa: E712
 
+    mask_info = storage.register_local_asset(cv_result["mask_preview_path"]) if cv_result.get("mask_preview_path") else {}
+    prob_info = storage.register_local_asset(cv_result["probability_preview_path"]) if cv_result.get("probability_preview_path") else {}
+
     run = AnalysisResult(
         area_id=area.id,
         imagery_asset_id=img_record.id,
@@ -312,8 +316,8 @@ async def _execute_analysis_pipeline(
         summary_metrics_json=summary_metrics,
         safety_assessment_json=safety,
         llm_report_json=llm_report,
-        mask_preview_uri=cv_result["mask_preview_path"],
-        probability_preview_uri=cv_result["probability_preview_path"],
+        mask_preview_uri=mask_info.get("uri") or cv_result["mask_preview_path"],
+        probability_preview_uri=prob_info.get("uri") or cv_result["probability_preview_path"],
     )
     db.add(run)
     db.flush()
@@ -729,10 +733,12 @@ def download_mesh(
     recon = db.get(Reconstruction3D, run.reconstruction_id) if run.reconstruction_id else None
     if not recon or not recon.mesh_storage_uri:
         raise HTTPException(status_code=404, detail="3D glTF mesh not available for this run")
-    mesh_path = AssetStorageService().resolve_safe_path(recon.mesh_storage_uri)
-    if not mesh_path:
+    local_mesh, s3_url = AssetStorageService().resolve_download_target(recon.mesh_storage_uri)
+    if s3_url:
+        return RedirectResponse(url=s3_url, status_code=307)
+    if not local_mesh:
         raise HTTPException(status_code=404, detail="Mesh file not found on external storage")
-    return FileResponse(mesh_path, media_type="model/gltf-binary", filename=f"geotwin-{run_id[:8]}.glb")
+    return FileResponse(local_mesh, media_type="model/gltf-binary", filename=f"geotwin-{run_id[:8]}.glb")
 
 
 @router.get("/files/artifact")
@@ -751,7 +757,9 @@ def get_artifact_image(
         creds=creds,
         db=db,
     )
-    target = AssetStorageService().resolve_safe_path(path)
+    target, s3_url = AssetStorageService().resolve_download_target(path)
+    if s3_url:
+        return RedirectResponse(url=s3_url, status_code=307)
     if not target:
         raise HTTPException(status_code=404, detail="Artifact not found")
     return FileResponse(target)

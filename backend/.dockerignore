@@ -1,0 +1,16 @@
+.venv/
+.env
+.env.*
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+models/
+backups/
+*.pt
+*.onnx
+*.ckpt
+*.glb
+*.tif
+*.parquet
+.DS_Store

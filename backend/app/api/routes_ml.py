@@ -107,10 +107,15 @@ def _collect_region_samples(db: Session, payload: FineTuneRequest):
         bldgs = db.execute(select(Building).where(Building.area_id == area.id)).scalars().all()
         if not bldgs:
             continue
+        from app.services.storage import AssetStorageService
+
+        local_tiff = AssetStorageService().ensure_local_copy(img.mosaic_geotiff_uri, cache_subdir="training_cache")
+        if not local_tiff:
+            continue
         aoi_records.append(
             {
                 "aoi_id": area.id,
-                "mosaic_geotiff_path": img.mosaic_geotiff_uri,
+                "mosaic_geotiff_path": str(local_tiff),
                 "building_polygons": [mapping(shapely_wkt.loads(b.footprint)) for b in bldgs],
             }
         )

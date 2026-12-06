@@ -80,19 +80,48 @@ ADMIN_PASSWORD='StrongUniqueAdminPassword!' python scripts/create_admin.py \
 
 ---
 
-## 5. Cloud Staging Provider Setup
+## 5. Cloud Provider Evaluation & Selected Staging Architecture
+
+| Tier | Selected Provider | Alternatives Evaluated | Selection Rationale & Baseline Resource Sizing |
+|---|---|---|---|
+| **Frontend Static CDN** | **Vercel** (`Hobby` / `Pro`, authenticated as `gauravdey`) | Cloudflare Pages, Netlify | Native Vite build support, edge TLS, SPA rewrites & security headers via `frontend/vercel.json`. (`$0/mo` on Hobby for non-commercial staging). |
+| **FastAPI API & Persistent Worker** | **Railway** (`backend/railway.api.toml` & `backend/railway.worker.toml`) or **Fly.io** | Render, AWS ECS Fargate, Cloud Run | GeoTwin requires `gdal-bin`/`libgdal-dev`, ONNX Runtime (~900 MB RSS), and a long-running background `python -m worker` polling MySQL `async_jobs` (which serverless Vercel Functions cannot run cleanly). Both Railway & Fly.io support `x86_64`/`ARM64` Dockerfiles, private networking, `2 GB` API + `4 GB` Worker memory, and persistent processes. |
+| **Managed MySQL 8.0+ (InnoDB)** | **Railway MySQL 8.4**, **Aiven MySQL**, or **AWS RDS MySQL 8.0+** | PlanetScale / Vitess (excluded) | GeoTwin uses native MySQL `SRID 4326` `POINT`/`POLYGON`/`MULTIPOLYGON`/`LINESTRING` columns, `SPATIAL INDEX`, `ST_Contains`, and `ST_Distance_Sphere`; real InnoDB MySQL 8.0+ with TLS (`MYSQL_SSL_CA`) is required. |
+| **Scalable Object Storage** | **Cloudflare R2** or **AWS S3** (`ASSET_STORAGE_BACKEND=s3`) | GCS HMAC, MinIO | Ephemeral containers lose local files on redeploy; storing mosaics, segmentation PNGs, `.glb` meshes, and fine-tuned `.onnx`/`.pt` checkpoints in S3/R2 ensures zero data loss (`$0` egress on Cloudflare R2; presigned short-lived downloads). |
 
 ### Frontend (Vercel)
-1. Import repository in Vercel with Root Directory set to `frontend`.
+1. Push repository to GitHub (`@GauravDey-SOT-25`) and import `frontend/` into Vercel (team `gauravdey`).
 2. `frontend/vercel.json` configures Vite SPA rewrites and security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
-3. Add Environment Variable in Vercel Project Settings:
+3. Set Vercel Environment Variable:
    - `VITE_API_BASE_URL=https://api-staging.your-domain.com`
 
-### Backend API & ML Worker (Railway / Fly.io / Cloud Run / VM)
-1. Build two services from `backend/Dockerfile` sharing object storage (`S3_*`) or a shared network volume (`/app/data`, `/app/models`):
-   - **API service:** `sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"` with readiness probe on `/api/health/ready`.
-   - **Worker service:** `python -m worker` with `JOB_EXECUTION_MODE=external_worker` and `WORKER_JOB_TIMEOUT_SECONDS=600`.
-2. Set `CORS_ORIGINS=https://your-vercel-staging-url.vercel.app`, `FORCE_HTTPS=true`, `LOG_FORMAT=json`, `APP_SECRET_KEY=$(openssl rand -hex 64)`, and `HF_TOKEN` (optional; deterministic local reporting remains active when unset).
+### Backend API & Persistent ML Worker (`ONNX_EXECUTION_PROVIDER=cpu` / `cuda`)
+1. Deploy two services built from `backend/Dockerfile`:
+   - **API service (`backend/railway.api.toml`):** `sh -c 'alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 2'` with readiness probe `/api/health/ready`.
+   - **Worker service (`backend/railway.worker.toml`):** `python -m worker` with `JOB_EXECUTION_MODE=external_worker` and `ONNX_EXECUTION_PROVIDER=cpu` (or `cuda` on GPU instances).
+2. Configure identical shared environment variables on both services:
+   - `APP_ENV=staging`, `FORCE_HTTPS=true`, `LOG_FORMAT=json`
+   - `CORS_ORIGINS=https://your-vercel-staging-url.vercel.app`
+   - `APP_SECRET_KEY=$(openssl rand -hex 64)`
+   - `DATABASE_URL` or `MYSQL_HOST/PORT/USER/PASSWORD/DATABASE` + `MYSQL_SSL_CA`
+   - `ASSET_STORAGE_BACKEND=s3`, `S3_BUCKET=...`, `S3_ENDPOINT_URL=...`, `S3_ACCESS_KEY_ID=...`, `S3_SECRET_ACCESS_KEY=...`
+   - `HF_TOKEN` (optional; deterministic local reporting remains active when unset).
+
+### GitHub Actions CI/CD Secrets & Variables Setup (via `gh` CLI)
+Once a GitHub remote is linked, configure deployment automation without storing secrets in Git:
+```bash
+# Repository Variables (non-secret URLs & switches)
+gh variable set STAGING_DEPLOY_ENABLED --body "true"
+gh variable set STAGING_API_URL --body "https://api-staging.your-domain.com"
+gh variable set STAGING_FRONTEND_URL --body "https://your-vercel-staging-url.vercel.app"
+
+# Repository Secrets (never echoed or committed)
+gh secret set VERCEL_TOKEN
+gh secret set VERCEL_ORG_ID --body "team_DwiGWpW7E3pR6v6gvWfy0Z4W"
+gh secret set VERCEL_PROJECT_ID
+gh secret set STAGING_DATABASE_URL
+gh secret set STAGING_APP_SECRET_KEY
+```
 
 ---
 

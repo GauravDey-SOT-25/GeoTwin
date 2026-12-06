@@ -85,12 +85,15 @@ class Settings(BaseSettings):
     NOMINATIM_API_URL: str = "https://nominatim.openstreetmap.org"
     GEOCODER_USER_AGENT: str = "GeoTwin3D-ResearchPlatform/1.0"
 
-    # Computer Vision Model (Hugging Face)
+    # Computer Vision Model (Hugging Face & Cross-Platform ONNX Runtime)
     HF_BUILDING_MODEL_ID: str = "hotosm/dinov3s-buildings"
     HF_TRAINING_DATASET_ID: str = "hotosm/vhr-building-segmentation"
     CV_PROBABILITY_THRESHOLD: float = Field(default=0.4371, ge=0.05, le=0.95)
     CV_TILE_SIZE: int = 256
     CV_TILE_STRIDE: int = 192
+    ONNX_EXECUTION_PROVIDER: Literal["auto", "cpu", "cuda", "coreml"] = "auto"
+    ONNX_INTRA_OP_THREADS: int = Field(default=0, ge=0, le=64)
+    PREFER_CUDA: bool = True
     PREFER_MPS: bool = True
     PREFER_ONNX: bool = True
 
@@ -151,6 +154,8 @@ class Settings(BaseSettings):
             raise ValueError(f"APP_ENV={self.APP_ENV} forbids default weak MYSQL_PASSWORD.")
         if self.APP_ENV == "production" and self.DEV_DEMO_PASSWORD.strip():
             raise ValueError("APP_ENV=production forbids setting DEV_DEMO_PASSWORD.")
+        if self.ASSET_STORAGE_BACKEND in ("s3", "gcs", "minio") and not self.S3_BUCKET.strip():
+            raise ValueError(f"ASSET_STORAGE_BACKEND={self.ASSET_STORAGE_BACKEND} requires S3_BUCKET to be set.")
 
     def ensure_directories(self) -> None:
         for sub in [

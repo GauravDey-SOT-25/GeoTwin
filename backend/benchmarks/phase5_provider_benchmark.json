@@ -1,0 +1,46 @@
+{
+  "available_providers": [
+    "CoreMLExecutionProvider",
+    "AzureExecutionProvider",
+    "CPUExecutionProvider"
+  ],
+  "dataset": {
+    "dataset_id": "hotosm/vhr-building-segmentation",
+    "split": "validation",
+    "loaded_count": 16,
+    "positive_building_tiles": 12,
+    "background_only_tiles": 4,
+    "countries_represented": [
+      "Peru"
+    ],
+    "license": "CC-BY-4.0 (imagery & metadata) / ODbL (OpenStreetMap building labels)"
+  },
+  "results": [
+    {
+      "requested_mode": "cpu",
+      "active_provider": "CPUExecutionProvider",
+      "tiles_evaluated": 16,
+      "cold_session_load_ms": 1617.03,
+      "first_inference_warmup_ms": 540.1,
+      "mean_ms_per_chip": 483.52,
+      "p50_ms_per_chip": 469.37,
+      "p95_ms_per_chip": 604.04,
+      "micro_iou": 0.4243,
+      "micro_dice": 0.5958,
+      "process_peak_rss_mb": 1346.72
+    },
+    {
+      "requested_mode": "coreml",
+      "active_provider": "CoreMLExecutionProvider",
+      "tiles_evaluated": 16,
+      "cold_session_load_ms": 3638.67,
+      "first_inference_warmup_ms": 167.09,
+      "mean_ms_per_chip": 176.71,
+      "p50_ms_per_chip": 176.83,
+      "p95_ms_per_chip": 245.95,
+      "micro_iou": 0.4245,
+      "micro_dice": 0.596,
+      "process_peak_rss_mb": 1346.72
+    }
+  ]
+}

@@ -75,36 +75,73 @@ class DINOv3BuildingModelManager:
             )
         return items
 
-    def load_onnx_session(self):
-        if self.onnx_session is not None:
+    def select_providers(
+        self,
+        available_providers: list[str],
+        override: str | None = None,
+    ) -> list[str]:
+        """
+        Cross-platform ONNX Runtime execution provider selection:
+        - `cpu` forces CPUExecutionProvider (Linux cloud baseline).
+        - `cuda` prefers CUDAExecutionProvider -> CPUExecutionProvider.
+        - `coreml` prefers CoreMLExecutionProvider -> CPUExecutionProvider (macOS).
+        - `auto` selects CUDA (if available & enabled), else CoreML (if available & enabled), else CPU.
+        """
+        mode = (override or self.settings.ONNX_EXECUTION_PROVIDER or "auto").lower()
+        if mode == "cpu":
+            return ["CPUExecutionProvider"]
+
+        providers: list[str] = []
+        if mode == "cuda" or (mode == "auto" and self.settings.PREFER_CUDA):
+            if "CUDAExecutionProvider" in available_providers:
+                providers.append("CUDAExecutionProvider")
+        if mode == "coreml" or (mode == "auto" and self.settings.PREFER_MPS):
+            if "CoreMLExecutionProvider" in available_providers and "CUDAExecutionProvider" not in providers:
+                providers.append("CoreMLExecutionProvider")
+        if "CPUExecutionProvider" not in providers:
+            providers.append("CPUExecutionProvider")
+        return providers
+
+    def _build_session_options(self, ort):
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        threads = self.settings.ONNX_INTRA_OP_THREADS or min(8, os.cpu_count() or 4)
+        sess_opts.intra_op_num_threads = max(1, threads)
+        return sess_opts
+
+    def reset_sessions(self) -> None:
+        self.onnx_session = None
+        self.refiner_session = None
+        self.execution_provider = "uninitialized"
+
+    def load_onnx_session(self, provider_override: str | None = None):
+        if self.onnx_session is not None and provider_override is None:
             return self.onnx_session
 
         import onnxruntime as ort
 
         model_path = self.ensure_onnx_model()
         available = ort.get_available_providers()
-        providers: list[str] = []
-        if "CoreMLExecutionProvider" in available:
-            providers.append("CoreMLExecutionProvider")
-        providers.append("CPUExecutionProvider")
-
-        sess_opts = ort.SessionOptions()
-        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        sess_opts.intra_op_num_threads = 4
+        providers = self.select_providers(available, override=provider_override)
+        sess_opts = self._build_session_options(ort)
 
         try:
-            self.onnx_session = ort.InferenceSession(str(model_path), sess_options=sess_opts, providers=providers)
+            sess = ort.InferenceSession(str(model_path), sess_options=sess_opts, providers=providers)
         except Exception as exc:
-            logger.warning("CoreML provider init fallback to CPU: %s", exc)
-            self.onnx_session = ort.InferenceSession(
+            logger.warning("Preferred ONNX provider %s fallback to CPU: %s", providers, exc)
+            sess = ort.InferenceSession(
                 str(model_path), sess_options=sess_opts, providers=["CPUExecutionProvider"]
             )
 
-        active_providers = self.onnx_session.get_providers()
-        self.execution_provider = active_providers[0] if active_providers else "CPUExecutionProvider"
+        if provider_override is None:
+            self.onnx_session = sess
+        active_providers = sess.get_providers()
+        exec_provider = active_providers[0] if active_providers else "CPUExecutionProvider"
+        if provider_override is None:
+            self.execution_provider = exec_provider
 
-        inp = self.onnx_session.get_inputs()[0]
-        out = self.onnx_session.get_outputs()[0]
+        inp = sess.get_inputs()[0]
+        out = sess.get_outputs()[0]
         self.input_name = inp.name
         self.input_shape = list(inp.shape)
         self.input_type = inp.type
@@ -117,32 +154,50 @@ class DINOv3BuildingModelManager:
         if "uint8" in self.input_type:
             dummy = dummy.astype(np.uint8)
             self.expects_normalized = False
-        out_val = self.onnx_session.run([self.output_name], {self.input_name: dummy})[0]
+        out_val = sess.run([self.output_name], {self.input_name: dummy})[0]
         self.output_is_logits = float(np.min(out_val)) < -0.01 or float(np.max(out_val)) > 1.01
 
         logger.info(
             "Loaded pretrained %s (%s) input=%s shape=%s logits=%s",
             self.settings.HF_BUILDING_MODEL_ID,
-            self.execution_provider,
+            exec_provider,
             self.input_name,
             self.input_shape,
             self.output_is_logits,
         )
-        return self.onnx_session
+        return sess
 
-    def load_refiner_session(self):
+    def load_refiner_session(self, provider_override: str | None = None):
         ref_path = self.get_finetuned_onnx_path()
+        if not ref_path.exists() and self.settings.ASSET_STORAGE_BACKEND in ("s3", "gcs", "minio") and self.settings.S3_BUCKET:
+            from app.services.storage import AssetStorageService
+
+            remote_uri = f"s3://{self.settings.S3_BUCKET}/{self.settings.S3_PREFIX.rstrip('/')}/models/dinov3s_refiner.onnx"
+            try:
+                cached = AssetStorageService().ensure_local_copy(remote_uri, cache_subdir="models_cache")
+                if cached:
+                    ref_path = cached
+            except Exception as exc:
+                logger.warning("Could not fetch refiner ONNX from object storage (%s): %s", remote_uri, exc)
+
         if not ref_path.exists():
             raise FileNotFoundError(
                 "No fine-tuned checkpoint/ONNX found. Run fine-tuning first or select 'pretrained' inference."
             )
-        if self.refiner_session is not None and self.refiner_onnx_path == ref_path:
+        if self.refiner_session is not None and self.refiner_onnx_path == ref_path and provider_override is None:
             return self.refiner_session
         import onnxruntime as ort
 
-        self.refiner_session = ort.InferenceSession(str(ref_path), providers=["CPUExecutionProvider"])
-        self.refiner_onnx_path = ref_path
-        return self.refiner_session
+        providers = self.select_providers(ort.get_available_providers(), override=provider_override)
+        sess_opts = self._build_session_options(ort)
+        try:
+            sess = ort.InferenceSession(str(ref_path), sess_options=sess_opts, providers=providers)
+        except Exception:
+            sess = ort.InferenceSession(str(ref_path), sess_options=sess_opts, providers=["CPUExecutionProvider"])
+        if provider_override is None:
+            self.refiner_session = sess
+            self.refiner_onnx_path = ref_path
+        return sess
 
     def reload_refiner(self) -> None:
         self.refiner_session = None
@@ -215,8 +270,10 @@ class DINOv3BuildingModelManager:
         return np.clip(prob, 0.0, 1.0).astype(np.float32)
 
     def get_status(self) -> dict[str, Any]:
+        import onnxruntime as ort
         import torch
 
+        cuda_available = bool(torch.cuda.is_available())
         mps_available = bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
         finetuned_path = self.get_finetuned_onnx_path()
         return {
@@ -224,7 +281,10 @@ class DINOv3BuildingModelManager:
             "training_dataset_id": self.settings.HF_TRAINING_DATASET_ID,
             "license": "CC-BY-4.0 (model & imagery) / ODbL (OSM labels)",
             "onnx_loaded": self.onnx_session is not None,
+            "onnx_provider_preference": self.settings.ONNX_EXECUTION_PROVIDER,
+            "available_onnx_providers": ort.get_available_providers(),
             "execution_provider": self.execution_provider,
+            "pytorch_cuda_available": cuda_available,
             "pytorch_mps_available": mps_available,
             "finetuned_onnx_available": finetuned_path.exists(),
             "checkpoints": self.list_checkpoints(),

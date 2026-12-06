@@ -86,7 +86,9 @@ class DINOv3PrecomputedLogitDataset(Dataset):
         return torch.from_numpy(feat6), torch.from_numpy(msk_arr).unsqueeze(0)
 
 
-def select_device(prefer_mps: bool = True) -> torch.device:
+def select_device(prefer_mps: bool = True, prefer_cuda: bool = True) -> torch.device:
+    if prefer_cuda and torch.cuda.is_available():
+        return torch.device("cuda")
     if prefer_mps and getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
@@ -216,7 +218,7 @@ def run_finetuning_job(
     `hotosm/vhr-building-segmentation` + region-specific AOI chips.
     """
     settings = get_settings()
-    device = select_device(settings.PREFER_MPS)
+    device = select_device(prefer_mps=settings.PREFER_MPS, prefer_cuda=settings.PREFER_CUDA)
     mgr = get_model_manager()
     mgr.load_onnx_session()
 
@@ -326,6 +328,22 @@ def run_finetuning_job(
     if progress_cb:
         progress_cb(95, "Saving fine-tuned checkpoint and manifest")
 
+    from app.services.storage import AssetStorageService
+
+    storage = AssetStorageService()
+    ckpt_reg = storage.register_local_asset(
+        ckpt_out,
+        object_key=f"{settings.S3_PREFIX.rstrip('/')}/checkpoints/{ckpt_out.name}",
+    )
+    onnx_reg = (
+        storage.register_local_asset(
+            onnx_out_path,
+            object_key=f"{settings.S3_PREFIX.rstrip('/')}/models/dinov3s_refiner.onnx",
+        )
+        if onnx_out_path
+        else {}
+    )
+
     out_dir = settings.DATA_DIR / "training"
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = {
@@ -339,13 +357,19 @@ def run_finetuning_job(
         "baseline_pretrained_metrics": {**baseline_metrics, "val_loss": baseline_val_loss},
         "finetuned_metrics": final_val_metrics,
         "history": history,
-        "saved_checkpoint": str(ckpt_out),
-        "exported_onnx": onnx_out_path,
+        "saved_checkpoint": ckpt_reg.get("uri") or str(ckpt_out),
+        "exported_onnx": onnx_reg.get("uri") or onnx_out_path,
+        "storage_backend": ckpt_reg.get("storage_backend", settings.ASSET_STORAGE_BACKEND),
         "attribution": (
             "Base Model: hotosm/dinov3s-buildings (CC-BY-4.0). "
             "Dataset: hotosm/vhr-building-segmentation (CC-BY-4.0 / ODbL). "
             "OpenStreetMap labels © OpenStreetMap contributors."
         ),
     }
-    (out_dir / "latest_finetune_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_file = out_dir / "latest_finetune_manifest.json"
+    manifest_file.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    storage.register_local_asset(
+        manifest_file,
+        object_key=f"{settings.S3_PREFIX.rstrip('/')}/training/latest_finetune_manifest.json",
+    )
     return manifest

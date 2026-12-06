@@ -28,6 +28,8 @@ backend/models/
 *.tiff
 *.parquet
 *.sql.bak
+*.sql.gz
+*.sql.gz.sha256
 
 # Node / Frontend
 node_modules/
