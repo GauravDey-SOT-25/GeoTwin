@@ -87,9 +87,21 @@ def init_db() -> None:
         finally:
             server_engine.dispose()
 
-    Base.metadata.create_all(bind=engine)
+    with engine.connect() as conn:
+        alembic_present = conn.execute(
+            text(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'alembic_version'"
+            )
+        ).scalar_one()
+    if not alembic_present:
+        Base.metadata.create_all(bind=engine)
     _seed_defaults()
-    logger.info("MySQL 8.0+ (InnoDB) geospatial_intelligence schema verified (env=%s).", settings.APP_ENV)
+    logger.info(
+        "MySQL 8.0+ (InnoDB) schema verified (env=%s, alembic=%s).",
+        settings.APP_ENV,
+        bool(alembic_present),
+    )
 
 
 def _seed_defaults() -> None:

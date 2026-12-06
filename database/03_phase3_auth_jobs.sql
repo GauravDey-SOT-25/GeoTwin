@@ -5,8 +5,15 @@
 
 USE geospatial_intelligence;
 
-ALTER TABLE users
-  ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255) NULL AFTER role;
+-- Compatible with MySQL 8.0+ / 8.4 (idempotent column addition)
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'password_hash'
+);
+SET @sql := IF(@col_exists = 0, 'ALTER TABLE users ADD COLUMN password_hash VARCHAR(255) NULL AFTER role;', 'SELECT 1;');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 CREATE TABLE IF NOT EXISTS async_jobs (
   job_id CHAR(36) NOT NULL,

@@ -125,15 +125,20 @@ gh secret set STAGING_APP_SECRET_KEY
 
 ---
 
-## 6. Docker & macOS Prerequisites
+## 6. Local Docker Desktop on Apple Silicon (ARM64)
 
-On Linux CI or Docker Desktop hosts, launch the full 4-service stack (`mysql`, `backend`, `worker`, `frontend`):
+Docker Desktop on Apple Silicon uses `/Applications/Docker.app/Contents/Resources/bin/docker` and runs `linux/arm64` natively. Launch the isolated 4-service stack (`geotwin-mysql` on `127.0.0.1:3307`, `geotwin-backend` on `127.0.0.1:8000`, `geotwin-worker`, and non-root `geotwin-frontend` on `127.0.0.1:8080`):
 ```bash
-cp .env.staging.example .env
-# Populate real secrets in .env (excluded from Git)
-docker compose up -d --build
+cp .env.docker.example .env.docker
+# Populate MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD, APP_SECRET_KEY, DEV_DEMO_PASSWORD in .env.docker
+make compose-config
+make compose-build
+make up
+make ps
 ```
-> **macOS Host Note:** On the local development Mac where Docker Desktop CLI (`docker` / `docker-compose`) is not installed, install Docker Desktop or OrbStack (`brew install --cask docker`) before running container builds. Local bare-metal Apple Silicon (`arm64`) execution runs natively via `uvicorn app.main:app`, `python -m worker`, and Vite `npm run preview`.
+- **No Port Collision with Host MySQL:** Docker MySQL publishes `127.0.0.1:3307->3306` so native host MySQL (`127.0.0.1:3306`) stays undisturbed. Connect **MySQL Workbench** to `127.0.0.1:3307` (`user: geotwin`, `schema: geospatial_intelligence`).
+- **Single Migration Authority:** `./database/*.sql` is NOT double-mounted into `/docker-entrypoint-initdb.d`; `geotwin-backend` executes `alembic upgrade head` (`0001`–`0004`) once prior to startup, and `geotwin-worker` starts after `geotwin-backend` reports healthy.
+- **CPU Inference in Linux Containers:** Dockerized services run ONNX Runtime on `CPUExecutionProvider` (`ONNX_EXECUTION_PROVIDER=cpu`). Native macOS host execution continues to use Apple CoreML / PyTorch MPS (`uvicorn` + Vite).
 
 ---
 

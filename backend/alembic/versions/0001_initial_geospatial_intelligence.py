@@ -15,7 +15,9 @@ depends_on = None
 
 
 def upgrade() -> None:
-    sql_path = Path(__file__).resolve().parents[3] / "database" / "01_create_schema.sql"
+    root_sql = Path(__file__).resolve().parents[3] / "database" / "01_create_schema.sql"
+    local_sql = Path(__file__).resolve().parents[1] / "schema_01_initial.sql"
+    sql_path = root_sql if root_sql.exists() else local_sql
     raw_sql = sql_path.read_text(encoding="utf-8")
     conn = op.get_bind()
     for stmt in [s.strip() for s in raw_sql.split(";") if s.strip()]:
