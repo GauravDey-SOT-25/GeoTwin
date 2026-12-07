@@ -165,3 +165,21 @@ def test_staging_production_runtime_security_validators_and_https(monkeypatch):
         for k in ("APP_ENV", "APP_SECRET_KEY", "CORS_ORIGINS", "FORCE_HTTPS", "DEV_DEMO_PASSWORD"):
             monkeypatch.delenv(k, raising=False)
         get_settings.cache_clear()
+
+
+def test_mysql_tls_health_diagnostics(monkeypatch):
+    from app.core.database import check_db_health
+
+    monkeypatch.setenv("MYSQL_SSL_REQUIRE", "true")
+    monkeypatch.delenv("MYSQL_SSL_CA", raising=False)
+    get_settings.cache_clear()
+    try:
+        info = check_db_health()
+        assert info["status"] == "connected"
+        assert info["tls_configured"] is True
+        assert info["tls_ca_verified"] is False
+        assert "tls_active" in info
+        assert "ssl_cipher" in info
+    finally:
+        monkeypatch.delenv("MYSQL_SSL_REQUIRE", raising=False)
+        get_settings.cache_clear()

@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     MYSQL_PASSWORD: str = ""
     MYSQL_DATABASE: str = "geospatial_intelligence"
     MYSQL_SSL_CA: str | None = None
+    MYSQL_SSL_REQUIRE: bool = False
     MYSQL_POOL_SIZE: int = Field(default=10, ge=1, le=50)
     MYSQL_MAX_OVERFLOW: int = Field(default=20, ge=0, le=100)
     MYSQL_POOL_RECYCLE: int = Field(default=1800, ge=60)

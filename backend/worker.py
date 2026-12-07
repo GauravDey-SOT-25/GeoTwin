@@ -6,6 +6,7 @@ queued `aoi_analysis` and `ml_finetune` jobs with timeouts and cooperative
 cancellation, updates progress in MySQL, and handles SIGTERM gracefully.
 """
 import asyncio
+import gc
 import logging
 import signal
 import sys
@@ -23,6 +24,7 @@ from app.models.spatial import AsyncJob
 from app.schemas.schemas import AnalysisRequest, FineTuneRequest
 from app.services.job_manager import JobCancelledError, get_job_manager
 from ml.finetune import run_finetuning_job
+from ml.model_loader import get_model_manager
 
 configure_logging()
 logger = logging.getLogger("geotwin.worker")
@@ -163,6 +165,8 @@ class GracefulWorker:
                 error=f"{exc}\n{traceback.format_exc(limit=3)}",
             )
             logger.exception("Job failed job_id=%s: %s", job_id, exc)
+        finally:
+            gc.collect()
 
     async def run(self) -> None:
         self.settings.validate_runtime_security()
@@ -180,15 +184,24 @@ class GracefulWorker:
             self.settings.WORKER_JOB_TIMEOUT_SECONDS,
         )
 
+        idle_polls = 0
         while not self.stopping:
             job = self.claim_next_job()
             if job:
+                idle_polls = 0
                 await self.process_job(job)
                 if self.once:
                     break
             else:
                 if self.once:
                     break
+                idle_polls += 1
+                if idle_polls == 10:
+                    mgr = get_model_manager()
+                    if mgr.onnx_session is not None or mgr.refiner_session is not None:
+                        mgr.reset_sessions()
+                        gc.collect()
+                        logger.info("Released idle ML sessions from worker memory after 10 empty polls.")
                 await asyncio.sleep(self.settings.WORKER_POLL_INTERVAL_SECONDS)
 
         logger.info("Worker exited cleanly.")

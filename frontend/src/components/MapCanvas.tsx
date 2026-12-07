@@ -90,7 +90,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
         pitch: 40,
         bearing: 0,
         maxPitch: 75,
-        antialias: true,
+        canvasContextAttributes: { antialias: true },
         style: {
           version: 8,
           sources: {

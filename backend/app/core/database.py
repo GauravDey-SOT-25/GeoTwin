@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 import logging
+import ssl
 from typing import Any
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -21,6 +22,11 @@ settings = get_settings()
 _connect_args: dict[str, Any] = {}
 if settings.MYSQL_SSL_CA:
     _connect_args["ssl"] = {"ca": settings.MYSQL_SSL_CA}
+elif settings.MYSQL_SSL_REQUIRE:
+    _ssl_ctx = ssl.create_default_context()
+    _ssl_ctx.check_hostname = False
+    _ssl_ctx.verify_mode = ssl.CERT_NONE
+    _connect_args["ssl"] = _ssl_ctx
 
 engine = create_engine(
     settings.sqlalchemy_database_url,
@@ -174,16 +180,28 @@ def get_pool_metrics() -> dict[str, Any]:
 
 def check_db_health() -> dict:
     try:
+        active_settings = get_settings()
         with engine.connect() as conn:
             ver = conn.execute(text("SELECT VERSION();")).scalar_one()
             db_name = conn.execute(text("SELECT DATABASE();")).scalar_one()
             eng = conn.execute(text("SELECT @@default_storage_engine;")).scalar_one()
+            cipher_row = conn.execute(text("SHOW SESSION STATUS LIKE 'Ssl_cipher';")).fetchone()
+            ssl_ver_row = conn.execute(text("SHOW SESSION STATUS LIKE 'Ssl_version';")).fetchone()
+            req_row = conn.execute(text("SHOW VARIABLES LIKE 'require_secure_transport';")).fetchone()
+        ssl_cipher = str(cipher_row[1]) if cipher_row and len(cipher_row) > 1 and cipher_row[1] else None
+        ssl_version = str(ssl_ver_row[1]) if ssl_ver_row and len(ssl_ver_row) > 1 and ssl_ver_row[1] else None
+        req_secure = str(req_row[1]) if req_row and len(req_row) > 1 and req_row[1] else None
         return {
             "status": "connected",
             "engine": str(eng),
             "database": str(db_name),
             "mysql_version": str(ver),
-            "tls_configured": bool(settings.MYSQL_SSL_CA),
+            "tls_configured": bool(active_settings.MYSQL_SSL_CA or active_settings.MYSQL_SSL_REQUIRE),
+            "tls_active": bool(ssl_cipher),
+            "tls_ca_verified": bool(active_settings.MYSQL_SSL_CA),
+            "ssl_version": ssl_version,
+            "ssl_cipher": ssl_cipher,
+            "require_secure_transport": req_secure,
         }
     except Exception as exc:
         return {"status": "error", "detail": str(exc)}
