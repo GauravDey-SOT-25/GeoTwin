@@ -283,16 +283,6 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
               <input type="checkbox" checked={showFeatures} onChange={(e) => setShowFeatures(e.target.checked)} />
               <span>Mapped Entrances</span>
             </label>
-
-            {run.mesh_download_url && (
-              <a
-                href={resolveAssetUrl(run.mesh_download_url)}
-                className="btn btn-primary"
-                style={{ width: '100%', marginTop: 8, textDecoration: 'none' }}
-              >
-                <Download size={13} /> Download 3D Model (.glb)
-              </a>
-            )}
           </div>
         </>
       ) : (
@@ -358,6 +348,15 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
           <div style={{ fontSize: 12, color: '#94a3b8' }}>
             Click any 3D structure to view its dimensions, height, and footprint details. Drag to rotate, scroll to zoom.
           </div>
+        )}
+        {run.mesh_download_url && (
+          <a
+            href={resolveAssetUrl(run.mesh_download_url)}
+            className="btn btn-primary"
+            style={{ width: '100%', marginTop: 10, textDecoration: 'none' }}
+          >
+            <Download size={13} /> Download 3D Model (.glb)
+          </a>
         )}
       </div>
     </div>

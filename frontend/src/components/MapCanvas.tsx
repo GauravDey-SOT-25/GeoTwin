@@ -112,7 +112,17 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
             },
             hybrid_labels: {
               type: 'raster',
-              tiles: ['https://basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png'],
+              tiles: [
+                'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+              ],
+              tileSize: 256,
+              maxzoom: 19,
+            },
+            hybrid_roads: {
+              type: 'raster',
+              tiles: [
+                'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+              ],
               tileSize: 256,
               maxzoom: 19,
             },
@@ -127,6 +137,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
           layers: [
             { id: 'basemap-satellite', type: 'raster', source: 'satellite' },
             { id: 'basemap-osm', type: 'raster', source: 'osm', layout: { visibility: 'none' } },
+            {
+              id: 'basemap-hybrid-roads',
+              type: 'raster',
+              source: 'hybrid_roads',
+              layout: { visibility: 'none' },
+            },
             {
               id: 'basemap-hybrid-labels',
               type: 'raster',
@@ -411,6 +427,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       };
 
       setVis('basemap-satellite', layers.basemap === 'satellite' || layers.basemap === 'hybrid');
+      setVis('basemap-hybrid-roads', layers.basemap === 'hybrid');
       setVis('basemap-hybrid-labels', layers.basemap === 'hybrid');
       setVis('basemap-osm', layers.basemap === 'streets');
 
