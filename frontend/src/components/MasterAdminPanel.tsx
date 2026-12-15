@@ -210,7 +210,7 @@ export function MasterAdminPanel() {
               CV Probability Threshold
               <input
                 type="number"
-                step="0.01"
+                step="0.0001"
                 min={0.05}
                 max={0.95}
                 value={threshold}
@@ -233,7 +233,7 @@ export function MasterAdminPanel() {
               Max AOI Area (km²)
               <input
                 type="number"
-                step="0.1"
+                step="0.05"
                 min={0.05}
                 max={25}
                 value={maxAoiSqKm}
