@@ -1,139 +1,76 @@
-import { Compass, Layers } from 'lucide-react';
+import { Compass, Layers, Mountain } from 'lucide-react';
 import type { MapLayerState } from '../types/geospatial';
 
 interface LayerControlPanelProps {
   layers: MapLayerState;
   onChange: (next: MapLayerState) => void;
-  onSetTilt: (pitch: number) => void;
   onResetNorth: () => void;
-  hasMaskOverlay: boolean;
+  onTilt3D: () => void;
+  onTopDown: () => void;
 }
 
 export function LayerControlPanel({
   layers,
   onChange,
-  onSetTilt,
   onResetNorth,
-  hasMaskOverlay,
+  onTilt3D,
+  onTopDown,
 }: LayerControlPanelProps) {
-  const toggle = (key: keyof Omit<MapLayerState, 'basemap' | 'buildingColorMode' | 'overlayOpacity'>) => {
-    onChange({ ...layers, [key]: !layers[key] });
-  };
-
   return (
-    <div className="floating-layer-card">
+    <div className="floating-layer-card" style={{ width: 240 }}>
       <div className="panel-title" style={{ marginBottom: 8 }}>
-        <span>Map Layers &amp; 3D</span>
-        <Layers size={13} />
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <Layers size={12} /> Latest World Map
+        </span>
       </div>
 
-      <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
-        {(['satellite', 'hybrid', 'streets'] as const).map((bm) => (
+      <div className="field-row" style={{ marginBottom: 8 }}>
+        {(['hybrid', 'streets', 'satellite'] as const).map((bm) => (
           <button
             key={bm}
+            type="button"
             className={`btn ${layers.basemap === bm ? 'btn-active' : ''}`}
-            style={{ flex: 1, padding: '5px 4px', fontSize: 11, textTransform: 'capitalize' }}
+            style={{ flex: 1, padding: '5px 4px', fontSize: 11 }}
             onClick={() => onChange({ ...layers, basemap: bm })}
+            title={
+              bm === 'hybrid'
+                ? 'High-res satellite imagery with latest place & road labels'
+                : bm === 'streets'
+                ? 'Live minutely-updated OpenStreetMap global street & building map'
+                : 'Pure aerial/satellite imagery'
+            }
           >
-            {bm}
+            {bm === 'hybrid' ? 'Hybrid' : bm === 'streets' ? 'Live Map' : 'Satellite'}
           </button>
         ))}
       </div>
 
-      <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
-        <button className="btn" style={{ flex: 1, fontSize: 11 }} onClick={() => onSetTilt(55)}>
+      <div className="field-row" style={{ marginBottom: 8 }}>
+        <button type="button" className="btn" style={{ flex: 1, fontSize: 11, padding: '5px 6px' }} onClick={onTilt3D}>
           3D Tilt
         </button>
-        <button className="btn" style={{ flex: 1, fontSize: 11 }} onClick={() => onSetTilt(0)}>
-          Top-Down
+        <button type="button" className="btn" style={{ flex: 1, fontSize: 11, padding: '5px 6px' }} onClick={onTopDown}>
+          2D View
         </button>
-        <button className="btn" style={{ fontSize: 11 }} onClick={onResetNorth} title="Reset North">
+        <button
+          type="button"
+          className="btn"
+          style={{ padding: '5px 8px' }}
+          onClick={onResetNorth}
+          title="Reset North Bearing"
+        >
           <Compass size={13} />
         </button>
       </div>
 
-      <div style={{ marginBottom: 8 }}>
-        <div style={{ fontSize: 10, color: '#94a3b8', marginBottom: 4 }}>Building Shading Mode</div>
-        <div style={{ display: 'flex', gap: 4 }}>
-          <button
-            className={`btn ${layers.buildingColorMode === 'provenance' ? 'btn-active' : ''}`}
-            style={{ flex: 1, fontSize: 10, padding: '4px 6px' }}
-            onClick={() => onChange({ ...layers, buildingColorMode: 'provenance' })}
-          >
-            Provenance
-          </button>
-          <button
-            className={`btn ${layers.buildingColorMode === 'confidence' ? 'btn-active' : ''}`}
-            style={{ flex: 1, fontSize: 10, padding: '4px 6px' }}
-            onClick={() => onChange({ ...layers, buildingColorMode: 'confidence' })}
-          >
-            CV Confidence
-          </button>
-        </div>
-      </div>
-
-      <label className="checkbox-row">
-        <input type="checkbox" checked={layers.terrain3d} onChange={() => toggle('terrain3d')} />
-        <span>3D DEM Terrain Elevation</span>
-      </label>
-      <label className="checkbox-row">
-        <input type="checkbox" checked={layers.buildings3d} onChange={() => toggle('buildings3d')} />
-        <span>3D Extruded Footprints</span>
-      </label>
-      {hasMaskOverlay && (
-        <div style={{ marginBottom: 6 }}>
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={layers.showSegmentationOverlay}
-              onChange={() => toggle('showSegmentationOverlay')}
-            />
-            <span>CV Segmentation Mask Overlay</span>
-          </label>
-          {layers.showSegmentationOverlay && (
-            <input
-              type="range"
-              min="0.1"
-              max="1"
-              step="0.05"
-              value={layers.overlayOpacity}
-              onChange={(e) => onChange({ ...layers, overlayOpacity: Number(e.target.value) })}
-              style={{ width: '100%', accentColor: '#38bdf8' }}
-            />
-          )}
-        </div>
-      )}
-      <label className="checkbox-row">
-        <input type="checkbox" checked={layers.showAois} onChange={() => toggle('showAois')} />
-        <span>Project AOI Boundaries</span>
-      </label>
-      <label className="checkbox-row">
-        <input
-          type="checkbox"
-          checked={layers.showDetectedBuildings}
-          onChange={() => toggle('showDetectedBuildings')}
-        />
-        <span>CV + OSM Building Polygons</span>
-      </label>
-      <label className="checkbox-row">
-        <input type="checkbox" checked={layers.showRoads} onChange={() => toggle('showRoads')} />
-        <span>Documented Road Network</span>
-      </label>
-      <label className="checkbox-row">
-        <input
-          type="checkbox"
-          checked={layers.showEntrancesUtilities}
-          onChange={() => toggle('showEntrancesUtilities')}
-        />
-        <span>Entrances, Stairs &amp; Utilities</span>
-      </label>
       <label className="checkbox-row" style={{ marginBottom: 0 }}>
         <input
           type="checkbox"
-          checked={layers.showEvacuationRoutes}
-          onChange={() => toggle('showEvacuationRoutes')}
+          checked={layers.terrain3d}
+          onChange={(e) => onChange({ ...layers, terrain3d: e.target.checked })}
         />
-        <span>Evacuation Connectivity Links</span>
+        <Mountain size={12} />
+        <span style={{ fontSize: 11 }}>3D Terrain Elevation</span>
       </label>
     </div>
   );

@@ -1,185 +1,233 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { api, getAuthToken, setAuthToken, setUnauthorizedHandler } from './api/client';
-import { AnalysisPanel } from './components/AnalysisPanel';
+import { ArrowLeft } from 'lucide-react';
+
+import { api } from './api/client';
 import { CoordinateSearchPanel, type DrawMode } from './components/CoordinateSearchPanel';
 import { LayerControlPanel } from './components/LayerControlPanel';
 import { MapCanvas, type MapCanvasHandle } from './components/MapCanvas';
-import { MasterAdminPanel } from './components/MasterAdminPanel';
-import { ProjectPanel } from './components/ProjectPanel';
-import { TopBar } from './components/TopBar';
-import type { AOI, AnalysisRun, GeoJSONPolygon, MapLayerState, Project, UserInfo } from './types/geospatial';
+import { getMasterPipelinePrefs, MasterAdminPanel } from './components/MasterAdminPanel';
+import { TopBar, type AppView } from './components/TopBar';
+import type { AOI, AnalysisRun, AsyncJobStatus, GeoJSONPolygon, MapLayerState, Project } from './types/geospatial';
 
 const DigitalTwinViewer = lazy(() =>
   import('./components/DigitalTwinViewer').then((m) => ({ default: m.DigitalTwinViewer }))
 );
-const ImageryViewerModal = lazy(() =>
-  import('./components/ImageryViewerModal').then((m) => ({ default: m.ImageryViewerModal }))
-);
 
-export function App() {
+export default function App() {
   const mapRef = useRef<MapCanvasHandle | null>(null);
 
-  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const [activeView, setActiveView] = useState<AppView>('map');
+  const [systemReady, setSystemReady] = useState<boolean>(false);
   const [activationError, setActivationError] = useState<string | null>(null);
 
-  const [health, setHealth] = useState<any>(null);
-  const [activeView, setActiveView] = useState<'map' | 'imagery' | 'twin3d' | 'admin'>('map');
-  const [drawMode, setDrawMode] = useState<DrawMode>('static');
-  const [draftPolygon, setDraftPolygon] = useState<GeoJSONPolygon | null>(null);
-  const [editingBuilding, setEditingBuilding] = useState<{ id: string; label: string } | null>(null);
-
   const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [aois, setAois] = useState<AOI[]>([]);
   const [selectedAoi, setSelectedAoi] = useState<AOI | null>(null);
+
+  const [drawMode, setDrawMode] = useState<DrawMode>('static');
+  const [draftPolygon, setDraftPolygon] = useState<GeoJSONPolygon | null>(null);
+  const [draftSource, setDraftSource] = useState<'user_drawn' | 'osm_selected' | 'coordinate_box'>('user_drawn');
+  const [aoiName, setAoiName] = useState<string>('Selected Building');
   const [activeRun, setActiveRun] = useState<AnalysisRun | null>(null);
 
+  const [modeling, setModeling] = useState(false);
+  const [modelJob, setModelJob] = useState<AsyncJobStatus | null>(null);
+  const [modelError, setModelError] = useState<string | null>(null);
+
   const [layers, setLayers] = useState<MapLayerState>({
-    basemap: 'satellite',
+    basemap: 'hybrid',
     terrain3d: true,
     buildings3d: true,
     buildingColorMode: 'provenance',
     showSegmentationOverlay: false,
-    overlayOpacity: 0.65,
+    overlayOpacity: 0.55,
     showAois: true,
     showDetectedBuildings: true,
-    showRoads: true,
-    showEntrancesUtilities: true,
-    showEvacuationRoutes: true,
+    showRoads: false,
+    showEntrancesUtilities: false,
+    showEvacuationRoutes: false,
   });
 
-  async function activateSystem() {
-    setActivationError(null);
-    setAuthChecked(false);
-    try {
-      const existingToken = getAuthToken();
-      if (existingToken) {
-        try {
-          const user = await api.me();
-          if (user.role === 'admin') {
-            setCurrentUser(user);
-            return;
-          }
-        } catch {
-          setAuthToken(null);
-        }
-      }
-      const res = await api.activateMasterSession();
-      setCurrentUser(res.user);
-    } catch (err: any) {
-      setActivationError(err.message || 'Unable to activate GeoTwin backend system');
-      setCurrentUser(null);
-    } finally {
-      setAuthChecked(true);
-    }
-  }
-
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      api
-        .activateMasterSession()
-        .then((res) => setCurrentUser(res.user))
-        .catch(() => {
-          setCurrentUser(null);
-          setActivationError('Session renewal failed. Click below to re-activate.');
-        });
-    });
-    api.health().then(setHealth).catch(() => setHealth(null));
-    activateSystem();
-    return () => setUnauthorizedHandler(null);
-  }, []);
-
-  useEffect(() => {
-    if (currentUser) {
-      loadProjects();
-    } else {
-      setProjects([]);
-      setSelectedProjectId(null);
-      setAois([]);
-      setSelectedAoi(null);
-      setActiveRun(null);
-    }
-  }, [currentUser]);
-
   async function loadProjects() {
-    const list = await api.listProjects();
+    let list = await api.listProjects();
     if (list.length === 0) {
       const created = await api.createProject({
         name: 'Default Geospatial Workspace',
-        description: 'Primary building digital twin investigation workspace',
+        description: 'Single-operator 3D building modeling workspace',
         center_lat: 37.422,
         center_lon: -122.0841,
       });
-      setProjects([created]);
-      setSelectedProjectId(created.id);
-    } else {
-      setProjects(list);
-      setSelectedProjectId((prev) => prev || list[0].id);
+      list = [created];
+    }
+    setProjects(list);
+    setSelectedProjectId((prev) => prev || list[0].id);
+  }
+
+  async function activateSystem() {
+    setActivationError(null);
+    try {
+      await api.activateMasterSession();
+      setSystemReady(true);
+      await loadProjects();
+    } catch (err: any) {
+      setActivationError(err?.message || 'Unable to connect to GeoTwin backend');
     }
   }
 
   useEffect(() => {
-    if (!selectedProjectId) return;
-    api.listProjectAois(selectedProjectId).then((list) => {
-      setAois(list);
-      if (list.length > 0) {
-        handleSelectAoi(list[0]);
-      } else {
-        setSelectedAoi(null);
-        setActiveRun(null);
+    activateSystem();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedProjectId || !systemReady) {
+      setAois([]);
+      return;
+    }
+    api
+      .listProjectAois(selectedProjectId)
+      .then((list) => {
+        setAois(list);
+        if (list.length > 0 && !selectedAoi) {
+          setSelectedAoi(list[0]);
+          api
+            .listAoiRuns(list[0].id)
+            .then((runs) => {
+              if (runs.length > 0) setActiveRun(runs[0]);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, [selectedProjectId, systemReady]);
+
+  async function pollJobUntilDone(jobId: string): Promise<AsyncJobStatus> {
+    while (true) {
+      const job = await api.getJob(jobId);
+      setModelJob(job);
+      if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
+        return job;
       }
-    });
-  }, [selectedProjectId]);
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+    }
+  }
 
-  async function handleSelectAoi(aoi: AOI) {
-    setSelectedAoi(aoi);
-    mapRef.current?.flyTo(aoi.centroid_lat, aoi.centroid_lon, 18.2);
+  async function run3DModelPipeline(targetAoi: AOI) {
+    setModeling(true);
+    setModelError(null);
     try {
-      const runs = await api.listAoiRuns(aoi.id);
-      setActiveRun(runs[0] || null);
-    } catch {
-      setActiveRun(null);
+      let zoomLevel = 18;
+      let probThreshold = 0.4371;
+      try {
+        const cfg = await api.getAdminConfig();
+        zoomLevel = cfg?.geospatial?.default_tile_zoom ?? 18;
+        probThreshold = cfg?.ml_and_llm?.cv_probability_threshold ?? 0.4371;
+      } catch {
+        // Fallback to safe defaults if config lookup is unavailable
+      }
+      const prefs = getMasterPipelinePrefs();
+      const queued = await api.runAnalysisAsync(targetAoi.id, {
+        zoom_level: zoomLevel,
+        probability_threshold: probThreshold,
+        model_variant: prefs.modelVariant,
+        reconstruction_mode: prefs.reconstructionMode,
+        include_llm_report: true,
+      });
+      setModelJob({
+        job_id: queued.job_id,
+        job_type: 'aoi_analysis',
+        target_id: targetAoi.id,
+        status: 'queued',
+        stage: 'queued',
+        progress_pct: 5,
+        message: 'Queued 3D visual model generation...',
+        cancel_requested: false,
+        result: null,
+        error: null,
+      });
+      const finalJob = await pollJobUntilDone(queued.job_id);
+      if (finalJob.status === 'cancelled') {
+        setModelError('3D model generation was cancelled.');
+        return;
+      }
+      if (finalJob.status === 'failed') {
+        throw new Error(finalJob.message || finalJob.error || '3D model generation failed');
+      }
+      const run = finalJob.result as AnalysisRun;
+      setActiveRun(run);
+      setActiveView('twin3d');
+    } catch (err: any) {
+      setModelError(err?.message || 'Unable to generate 3D visual model');
+    } finally {
+      setModeling(false);
     }
   }
 
-  async function handleCreateProject(name: string) {
-    const proj = await api.createProject({ name });
-    setProjects((prev) => [proj, ...prev]);
-    setSelectedProjectId(proj.id);
-  }
-
-  async function handleSaveAoi(
-    name: string,
-    source: 'user_drawn' | 'osm_selected' | 'coordinate_box',
-    polygon: GeoJSONPolygon
+  async function handleCreate3DModel(
+    nameOverride?: string,
+    polyOverride?: GeoJSONPolygon,
+    sourceOverride?: 'user_drawn' | 'osm_selected' | 'coordinate_box'
   ) {
-    if (!selectedProjectId) return;
-    const created = await api.createAoi({
-      project_id: selectedProjectId,
-      name,
-      source,
-      geometry: polygon,
-    });
-    setAois((prev) => [created, ...prev]);
-    setSelectedAoi(created);
-    setActiveRun(null);
-    setDrawMode('static');
-    setEditingBuilding(null);
-    mapRef.current?.clearDrawings();
-    loadProjects();
+    setModelError(null);
+    const polyToSave = polyOverride || draftPolygon;
+
+    if (polyToSave) {
+      let projectId = selectedProjectId || projects[0]?.id;
+      if (!projectId) {
+        await loadProjects();
+        return;
+      }
+      const cleanName = (nameOverride || aoiName || 'Selected Building').trim();
+      const created = await api.createAoi({
+        project_id: projectId,
+        name: cleanName,
+        source: sourceOverride || draftSource,
+        geometry: polyToSave,
+      });
+      setAois((prev) => [created, ...prev]);
+      setSelectedAoi(created);
+      setDraftPolygon(null);
+      setDrawMode('static');
+      mapRef.current?.clearDrawings();
+      mapRef.current?.flyTo(created.centroid_lat, created.centroid_lon, 18.2);
+      await run3DModelPipeline(created);
+      return;
+    }
+
+    if (selectedAoi) {
+      await run3DModelPipeline(selectedAoi);
+    }
   }
 
-  async function handleSaveEditedBuilding(buildingId: string, polygon: GeoJSONPolygon) {
-    await api.updateBuilding(buildingId, { geometry: polygon });
-    if (activeRun) {
-      const refreshed = await api.getRun(activeRun.id);
-      setActiveRun(refreshed);
+  async function handleCancelJob() {
+    if (!modelJob?.job_id) return;
+    try {
+      await api.cancelJob(modelJob.job_id);
+      setModelJob((prev) => (prev ? { ...prev, cancel_requested: true, message: 'Cancelling...' } : prev));
+    } catch (err: any) {
+      setModelError(err?.message || 'Failed to cancel job');
     }
-    setDrawMode('static');
-    setEditingBuilding(null);
-    setDraftPolygon(null);
-    mapRef.current?.clearDrawings();
+  }
+
+  async function handleRetryJob() {
+    if (!modelJob?.job_id) return;
+    setModeling(true);
+    setModelError(null);
+    try {
+      const retried = await api.retryJob(modelJob.job_id);
+      const finalJob = await pollJobUntilDone(retried.job_id);
+      if (finalJob.status === 'failed') {
+        throw new Error(finalJob.message || finalJob.error || 'Retry failed');
+      }
+      if (finalJob.status === 'completed') {
+        setActiveRun(finalJob.result as AnalysisRun);
+        setActiveView('twin3d');
+      }
+    } catch (err: any) {
+      setModelError(err?.message || 'Retry failed');
+    } finally {
+      setModeling(false);
+    }
   }
 
   async function handleDeleteAoi(aoiId: string) {
@@ -189,24 +237,49 @@ export function App() {
       setSelectedAoi(null);
       setActiveRun(null);
     }
-    loadProjects();
   }
 
-  if (!authChecked) {
-    return (
-      <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
-        Activating GeoTwin Master System...
-      </div>
-    );
+  function handleSelectAoi(aoi: AOI) {
+    setSelectedAoi(aoi);
+    setDraftPolygon(null);
+    setAoiName(aoi.name);
+    mapRef.current?.flyTo(aoi.centroid_lat, aoi.centroid_lon, 18);
+    api
+      .listAoiRuns(aoi.id)
+      .then((runs) => {
+        setActiveRun(runs.length > 0 ? runs[0] : null);
+      })
+      .catch(() => setActiveRun(null));
   }
 
-  if (!currentUser) {
+  if (!systemReady) {
     return (
-      <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center', gap: 12, color: '#cbd5e1' }}>
-        <div>{activationError || 'GeoTwin Master System is offline.'}</div>
-        <button type="button" className="btn btn-primary" onClick={activateSystem}>
-          Activate GeoTwin System
-        </button>
+      <div
+        style={{
+          height: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: '#050811',
+          color: '#e2e8f0',
+          padding: 24,
+        }}
+      >
+        <div className="card" style={{ maxWidth: 420, padding: 24, textAlign: 'center' }}>
+          <h2 style={{ margin: '0 0 8px 0', fontSize: 18 }}>GeoTwin 3D Building Studio</h2>
+          {activationError ? (
+            <>
+              <div className="error-banner" style={{ marginBottom: 14 }}>
+                {activationError}
+              </div>
+              <button className="btn btn-primary" onClick={activateSystem}>
+                Retry Connection
+              </button>
+            </>
+          ) : (
+            <div style={{ fontSize: 13, color: '#94a3b8' }}>Starting GeoTwin workspace...</div>
+          )}
+        </div>
       </div>
     );
   }
@@ -216,49 +289,41 @@ export function App() {
       <TopBar
         activeView={activeView}
         onViewChange={setActiveView}
-        health={health}
-        hasAnalysis={Boolean(activeRun)}
-        currentUser={currentUser}
+        hasModel={Boolean(activeRun)}
+        isModeling={modeling}
       />
 
       <main className="workspace">
-        <aside className="sidebar-left">
-          <CoordinateSearchPanel
-            onFlyTo={(lat, lon, zoom) => {
-              setActiveView('map');
-              mapRef.current?.flyTo(lat, lon, zoom);
-            }}
-            drawMode={drawMode}
-            onDrawModeChange={(m) => {
-              setActiveView('map');
-              setDrawMode(m);
-              if (m !== 'edit_building') {
-                setEditingBuilding(null);
-              }
-            }}
-            draftPolygon={draftPolygon}
-            editingBuilding={editingBuilding}
-            onSaveDraftAoi={handleSaveAoi}
-            onSaveEditedBuilding={handleSaveEditedBuilding}
-            onClearDraft={() => {
-              setDraftPolygon(null);
-              setEditingBuilding(null);
-              mapRef.current?.clearDrawings();
-            }}
-            onCreateBoxFromCoords={(name, poly) => handleSaveAoi(name, 'coordinate_box', poly)}
-          />
-
-          <ProjectPanel
-            projects={projects}
-            selectedProjectId={selectedProjectId}
-            onSelectProject={setSelectedProjectId}
-            onCreateProject={handleCreateProject}
-            aois={aois}
-            selectedAoiId={selectedAoi?.id || null}
-            onSelectAoi={handleSelectAoi}
-            onDeleteAoi={handleDeleteAoi}
-          />
-        </aside>
+        {activeView === 'map' && (
+          <aside className="sidebar-left">
+            <CoordinateSearchPanel
+              drawMode={drawMode}
+              onDrawModeChange={setDrawMode}
+              onFlyTo={(lat, lon, z) => mapRef.current?.flyTo(lat, lon, z)}
+              onDraftPolygonChange={(poly, suggestedName, src) => {
+                setDraftPolygon(poly);
+                if (suggestedName) setAoiName(suggestedName);
+                if (src) setDraftSource(src);
+                if (!poly) mapRef.current?.clearDrawings();
+              }}
+              draftPolygon={draftPolygon}
+              aoiName={aoiName}
+              onAoiNameChange={setAoiName}
+              aois={aois}
+              selectedAoi={selectedAoi}
+              onSelectAoi={handleSelectAoi}
+              onDeleteAoi={handleDeleteAoi}
+              onCreate3DModel={handleCreate3DModel}
+              modeling={modeling}
+              modelJob={modelJob}
+              modelError={modelError}
+              onCancelJob={handleCancelJob}
+              onRetryJob={handleRetryJob}
+              hasActiveModel={Boolean(activeRun)}
+              onOpen3DModel={() => setActiveView('twin3d')}
+            />
+          </aside>
+        )}
 
         <section className="stage-center">
           <div style={{ width: '100%', height: '100%', display: activeView === 'map' ? 'block' : 'none' }}>
@@ -268,52 +333,61 @@ export function App() {
               drawMode={drawMode}
               aois={aois}
               selectedAoiId={selectedAoi?.id || null}
+              draftPolygon={draftPolygon}
               activeRun={activeRun}
-              onDraftPolygonChange={setDraftPolygon}
-              onStartBuildingEdit={(b, poly) => {
-                setEditingBuilding(b);
+              onDraftPolygonChange={(poly) => {
                 setDraftPolygon(poly);
+                if (poly) setDraftSource('user_drawn');
               }}
-              onOsmBuildingPicked={async (name, poly) => {
-                await handleSaveAoi(name, 'osm_selected', poly);
+              onStartBuildingEdit={(_b, poly) => {
+                if (poly) {
+                  setDraftPolygon(poly);
+                  setDraftSource('user_drawn');
+                }
+              }}
+              onOsmBuildingPicked={(name, poly) => {
+                setDraftPolygon(poly);
+                setDraftSource('osm_selected');
+                setAoiName(name);
+                setDrawMode('static');
+                void handleCreate3DModel(name, poly, 'osm_selected');
               }}
               onSelectAoi={handleSelectAoi}
             />
             <LayerControlPanel
               layers={layers}
               onChange={setLayers}
-              onSetTilt={(pitch) => mapRef.current?.setPitch(pitch)}
               onResetNorth={() => mapRef.current?.resetNorth()}
-              hasMaskOverlay={Boolean(activeRun?.mask_preview_url)}
+              onTilt3D={() => mapRef.current?.setPitch(55)}
+              onTopDown={() => mapRef.current?.setPitch(0)}
             />
           </div>
 
-          {activeView === 'imagery' && activeRun && (
-            <Suspense fallback={<div style={{ padding: 24, color: '#94a3b8' }}>Loading imagery inspector...</div>}>
-              <ImageryViewerModal run={activeRun} />
-            </Suspense>
-          )}
           {activeView === 'twin3d' && activeRun && (
-            <Suspense fallback={<div style={{ padding: 24, color: '#94a3b8' }}>Loading CesiumJS &amp; Three.js 3D viewer...</div>}>
-              <DigitalTwinViewer run={activeRun} />
-            </Suspense>
+            <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setActiveView('map')}
+                style={{
+                  position: 'absolute',
+                  top: 14,
+                  right: 16,
+                  zIndex: 20,
+                  background: 'rgba(15, 23, 42, 0.92)',
+                }}
+              >
+                <ArrowLeft size={14} /> Back to Map
+              </button>
+              <Suspense fallback={<div style={{ padding: 24, color: '#94a3b8' }}>Loading 3D Visual Model...</div>}>
+                <DigitalTwinViewer run={activeRun} />
+              </Suspense>
+            </div>
           )}
+
           {activeView === 'admin' && <MasterAdminPanel />}
         </section>
-
-        <AnalysisPanel
-          selectedAoi={selectedAoi}
-          activeRun={activeRun}
-          userRole={currentUser.role}
-          onAnalysisComplete={(run) => {
-            setActiveRun(run);
-          }}
-          onOpenTwin={() => setActiveView('twin3d')}
-          onOpenImagery={() => setActiveView('imagery')}
-        />
       </main>
     </div>
   );
 }
-
-export default App;

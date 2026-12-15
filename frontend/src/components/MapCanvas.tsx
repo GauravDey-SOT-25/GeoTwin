@@ -25,6 +25,7 @@ interface MapCanvasProps {
   drawMode: DrawMode;
   aois: AOI[];
   selectedAoiId: string | null;
+  draftPolygon: GeoJSONPolygon | null;
   activeRun: AnalysisRun | null;
   onDraftPolygonChange: (poly: GeoJSONPolygon | null) => void;
   onStartBuildingEdit: (building: { id: string; label: string } | null, poly: GeoJSONPolygon | null) => void;
@@ -43,6 +44,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       drawMode,
       aois,
       selectedAoiId,
+      draftPolygon,
       activeRun,
       onDraftPolygonChange,
       onStartBuildingEdit,
@@ -457,6 +459,47 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(
       setVis('osm-points-circle', layers.showEntrancesUtilities);
       setVis('evac-links-line', layers.showEvacuationRoutes);
     }, [layers, mapReady]);
+
+    // Sync draft building boundary GeoJSON so box/picked footprints always highlight cleanly
+    useEffect(() => {
+      const map = mapRef.current;
+      if (!map || !mapReady) return;
+      if (!map.getSource('draft-boundary')) {
+        map.addSource('draft-boundary', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] },
+        });
+        map.addLayer({
+          id: 'draft-boundary-fill',
+          type: 'fill',
+          source: 'draft-boundary',
+          paint: {
+            'fill-color': '#38bdf8',
+            'fill-opacity': 0.22,
+          },
+        });
+        map.addLayer({
+          id: 'draft-boundary-outline',
+          type: 'line',
+          source: 'draft-boundary',
+          paint: {
+            'line-color': '#38bdf8',
+            'line-width': 2.5,
+            'line-dasharray': [2, 1.5],
+          },
+        });
+      }
+      const src = map.getSource('draft-boundary') as maplibregl.GeoJSONSource | undefined;
+      if (!src) return;
+      src.setData(
+        draftPolygon
+          ? {
+              type: 'FeatureCollection',
+              features: [{ type: 'Feature', properties: {}, geometry: draftPolygon }],
+            }
+          : { type: 'FeatureCollection', features: [] }
+      );
+    }, [draftPolygon, mapReady]);
 
     // Sync saved AOIs GeoJSON
     useEffect(() => {

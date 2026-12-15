@@ -262,16 +262,13 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
               zIndex: 10,
             }}
           >
-            <div className="panel-title">CesiumJS 3D Digital Twin</div>
-            <div style={{ fontSize: 10, color: '#94a3b8', marginBottom: 8 }}>
-              Mode: <strong>{twin.reconstruction_mode || 'lod2_roof_terrain'}</strong>
-            </div>
+            <div className="panel-title">3D Visual Scene</div>
             <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
               <button className="btn" style={{ flex: 1, fontSize: 11 }} onClick={() => setCameraPreset('oblique')}>
                 45° Orbit
               </button>
               <button className="btn" style={{ flex: 1, fontSize: 11 }} onClick={() => setCameraPreset('low')}>
-                Low Angle
+                Street View
               </button>
               <button className="btn" style={{ flex: 1, fontSize: 11 }} onClick={() => setCameraPreset('nadir')}>
                 Top-Down
@@ -280,11 +277,11 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
 
             <label className="checkbox-row">
               <input type="checkbox" checked={showEgress} onChange={(e) => setShowEgress(e.target.checked)} />
-              <span>Evacuation Connectivity Links</span>
+              <span>Access &amp; Street Links</span>
             </label>
             <label className="checkbox-row">
               <input type="checkbox" checked={showFeatures} onChange={(e) => setShowFeatures(e.target.checked)} />
-              <span>Documented Entrances &amp; Utilities</span>
+              <span>Mapped Entrances</span>
             </label>
 
             {run.mesh_download_url && (
@@ -293,7 +290,7 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
                 className="btn btn-primary"
                 style={{ width: '100%', marginTop: 8, textDecoration: 'none' }}
               >
-                <Download size={13} /> Download 3D glTF (.glb)
+                <Download size={13} /> Download 3D Model (.glb)
               </a>
             )}
           </div>
@@ -302,7 +299,7 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
         <ThreeMeshStudio run={run} />
       )}
 
-      {/* Provenance & Selected Structure Inspector */}
+      {/* Selected Building 3D Summary */}
       <div
         style={{
           position: 'absolute',
@@ -312,14 +309,14 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
           border: '1px solid rgba(56, 189, 248, 0.35)',
           borderRadius: 10,
           padding: 12,
-          width: 340,
-          maxHeight: '62vh',
+          width: 300,
+          maxHeight: '54vh',
           overflowY: 'auto',
           zIndex: 10,
         }}
       >
         <div className="panel-title" style={{ marginBottom: 6 }}>
-          <span>3D Twin Provenance Inspector</span>
+          <span>Building 3D Summary</span>
         </div>
         {selectedBuilding ? (
           <div style={{ fontSize: 12 }}>
@@ -331,39 +328,35 @@ export function DigitalTwinViewer({ run }: DigitalTwinViewerProps) {
               {selectedBuilding.metric_bounds_m && (
                 <>
                   <span>
-                    Metric Box: {selectedBuilding.metric_bounds_m.width_m}×{selectedBuilding.metric_bounds_m.depth_m} m
+                    Dimensions: {selectedBuilding.metric_bounds_m.width_m}×{selectedBuilding.metric_bounds_m.depth_m} m
                   </span>
                   <ProvenancePill type="measured" />
                 </>
               )}
 
-              <span>Extruded Height: {selectedBuilding.extruded_height_m} m</span>
+              <span>Height: {selectedBuilding.extruded_height_m} m</span>
               <ProvenancePill type={selectedBuilding.height_provenance} />
 
-              <span>Ground Elevation: {selectedBuilding.ground_elevation_m} m</span>
-              <ProvenancePill type={selectedBuilding.elevation_provenance} />
+              {selectedBuilding.levels && (
+                <>
+                  <span>Floors: {selectedBuilding.levels}</span>
+                  <ProvenancePill type="documented" />
+                </>
+              )}
 
-              <span>Roof Shape: {selectedBuilding.roof_shape}</span>
+              <span>Roof: {selectedBuilding.roof_shape}</span>
               <ProvenancePill type={selectedBuilding.roof_provenance} />
-
-              <span>Accessibility: {selectedBuilding.documented_details.wheelchair}</span>
-              <ProvenancePill
-                type={selectedBuilding.documented_details.wheelchair === 'unavailable' ? 'unavailable' : 'documented'}
-              />
             </div>
-            <div style={{ marginTop: 8, fontSize: 11, color: '#94a3b8' }}>
-              {selectedBuilding.height_methodology}
-            </div>
-            {twin.external_3d_datasets && (
-              <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid rgba(148,163,184,0.2)', fontSize: 10, color: '#94a3b8' }}>
-                <div>LiDAR: {twin.external_3d_datasets.lidar_point_cloud}</div>
-                <div>BIM/CAD: {twin.external_3d_datasets.bim_cad}</div>
-              </div>
-            )}
+            {selectedBuilding.documented_details?.address &&
+              selectedBuilding.documented_details.address !== 'unavailable' && (
+                <div style={{ marginTop: 8, fontSize: 11, color: '#cbd5e1' }}>
+                  Address: {selectedBuilding.documented_details.address}
+                </div>
+              )}
           </div>
         ) : (
           <div style={{ fontSize: 12, color: '#94a3b8' }}>
-            Click any 3D structure in the twin to inspect measured, documented, inferred, and unavailable fields.
+            Click any 3D structure to view its dimensions, height, and footprint details. Drag to rotate, scroll to zoom.
           </div>
         )}
       </div>
