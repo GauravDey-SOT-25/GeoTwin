@@ -63,7 +63,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     headers,
   });
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
+    if (res.status === 401 && !path.startsWith('/api/auth/master-session')) {
       setAuthToken(null);
       onUnauthorizedCb?.();
     }
@@ -81,24 +81,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => request<any>('/api/health'),
+  getMetrics: () => request<any>('/api/metrics'),
+  getAdminConfig: () => request<any>('/api/admin/config'),
+  updateAdminConfig: (payload: Record<string, any>) =>
+    request<any>('/api/admin/config', { method: 'PATCH', body: JSON.stringify(payload) }),
 
-  login: async (email: string, password: string): Promise<AuthTokenResponse> => {
-    const res = await request<AuthTokenResponse>('/api/auth/login', {
+  activateMasterSession: async (): Promise<AuthTokenResponse> => {
+    const res = await request<AuthTokenResponse>('/api/auth/master-session', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
-    });
-    setAuthToken(res.access_token);
-    return res;
-  },
-  register: async (payload: {
-    email: string;
-    password: string;
-    full_name: string;
-    organization?: string;
-  }): Promise<AuthTokenResponse> => {
-    const res = await request<AuthTokenResponse>('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(payload),
     });
     setAuthToken(res.access_token);
     return res;

@@ -1,10 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { api, getAuthToken, setAuthToken, setUnauthorizedHandler } from './api/client';
 import { AnalysisPanel } from './components/AnalysisPanel';
-import { AuthModal } from './components/AuthModal';
 import { CoordinateSearchPanel, type DrawMode } from './components/CoordinateSearchPanel';
 import { LayerControlPanel } from './components/LayerControlPanel';
 import { MapCanvas, type MapCanvasHandle } from './components/MapCanvas';
+import { MasterAdminPanel } from './components/MasterAdminPanel';
 import { ProjectPanel } from './components/ProjectPanel';
 import { TopBar } from './components/TopBar';
 import type { AOI, AnalysisRun, GeoJSONPolygon, MapLayerState, Project, UserInfo } from './types/geospatial';
@@ -21,10 +21,10 @@ export function App() {
 
   const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [activationError, setActivationError] = useState<string | null>(null);
 
   const [health, setHealth] = useState<any>(null);
-  const [activeView, setActiveView] = useState<'map' | 'imagery' | 'twin3d'>('map');
+  const [activeView, setActiveView] = useState<'map' | 'imagery' | 'twin3d' | 'admin'>('map');
   const [drawMode, setDrawMode] = useState<DrawMode>('static');
   const [draftPolygon, setDraftPolygon] = useState<GeoJSONPolygon | null>(null);
   const [editingBuilding, setEditingBuilding] = useState<{ id: string; label: string } | null>(null);
@@ -49,29 +49,44 @@ export function App() {
     showEvacuationRoutes: true,
   });
 
-  useEffect(() => {
-    setUnauthorizedHandler(() => {
-      setCurrentUser(null);
-      setSessionNotice('Your session expired or is unauthorized. Please sign in again.');
-    });
-    api.health().then(setHealth).catch(() => setHealth(null));
-
-    const existingToken = getAuthToken();
-    if (existingToken) {
-      api
-        .me()
-        .then((user) => {
-          setCurrentUser(user);
-          setSessionNotice(null);
-        })
-        .catch(() => {
+  async function activateSystem() {
+    setActivationError(null);
+    setAuthChecked(false);
+    try {
+      const existingToken = getAuthToken();
+      if (existingToken) {
+        try {
+          const user = await api.me();
+          if (user.role === 'admin') {
+            setCurrentUser(user);
+            return;
+          }
+        } catch {
           setAuthToken(null);
-          setCurrentUser(null);
-        })
-        .finally(() => setAuthChecked(true));
-    } else {
+        }
+      }
+      const res = await api.activateMasterSession();
+      setCurrentUser(res.user);
+    } catch (err: any) {
+      setActivationError(err.message || 'Unable to activate GeoTwin backend system');
+      setCurrentUser(null);
+    } finally {
       setAuthChecked(true);
     }
+  }
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      api
+        .activateMasterSession()
+        .then((res) => setCurrentUser(res.user))
+        .catch(() => {
+          setCurrentUser(null);
+          setActivationError('Session renewal failed. Click below to re-activate.');
+        });
+    });
+    api.health().then(setHealth).catch(() => setHealth(null));
+    activateSystem();
     return () => setUnauthorizedHandler(null);
   }, []);
 
@@ -86,12 +101,6 @@ export function App() {
       setActiveRun(null);
     }
   }, [currentUser]);
-
-  function handleLogout() {
-    setAuthToken(null);
-    setCurrentUser(null);
-    setSessionNotice('Signed out.');
-  }
 
   async function loadProjects() {
     const list = await api.listProjects();
@@ -186,20 +195,19 @@ export function App() {
   if (!authChecked) {
     return (
       <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center', color: '#94a3b8' }}>
-        Checking authentication session...
+        Activating GeoTwin Master System...
       </div>
     );
   }
 
   if (!currentUser) {
     return (
-      <AuthModal
-        sessionNotice={sessionNotice}
-        onAuthenticated={(user) => {
-          setCurrentUser(user);
-          setSessionNotice(null);
-        }}
-      />
+      <div className="app-shell" style={{ alignItems: 'center', justifyContent: 'center', gap: 12, color: '#cbd5e1' }}>
+        <div>{activationError || 'GeoTwin Master System is offline.'}</div>
+        <button type="button" className="btn btn-primary" onClick={activateSystem}>
+          Activate GeoTwin System
+        </button>
+      </div>
     );
   }
 
@@ -211,7 +219,6 @@ export function App() {
         health={health}
         hasAnalysis={Boolean(activeRun)}
         currentUser={currentUser}
-        onLogout={handleLogout}
       />
 
       <main className="workspace">
@@ -291,6 +298,7 @@ export function App() {
               <DigitalTwinViewer run={activeRun} />
             </Suspense>
           )}
+          {activeView === 'admin' && <MasterAdminPanel />}
         </section>
 
         <AnalysisPanel

@@ -1,13 +1,12 @@
-import { Box, Cpu, Globe, Image as ImageIcon, Layers, LogOut, UserCheck } from 'lucide-react';
+import { Box, Cpu, Globe, Image as ImageIcon, Layers, ShieldCheck, Sliders } from 'lucide-react';
 import type { UserInfo } from '../types/geospatial';
 
 interface TopBarProps {
-  activeView: 'map' | 'imagery' | 'twin3d';
-  onViewChange: (view: 'map' | 'imagery' | 'twin3d') => void;
+  activeView: 'map' | 'imagery' | 'twin3d' | 'admin';
+  onViewChange: (view: 'map' | 'imagery' | 'twin3d' | 'admin') => void;
   health: any;
   hasAnalysis: boolean;
   currentUser: UserInfo | null;
-  onLogout: () => void;
 }
 
 export function TopBar({
@@ -16,7 +15,6 @@ export function TopBar({
   health,
   hasAnalysis,
   currentUser,
-  onLogout,
 }: TopBarProps) {
   const dbOk = health?.database?.status === 'connected';
   const mpsOk = health?.apple_silicon?.mps_available;
@@ -58,6 +56,13 @@ export function TopBar({
         >
           <Box size={14} /> 3D Digital Twin
         </button>
+        <button
+          className={`view-tab ${activeView === 'admin' ? 'active' : ''}`}
+          onClick={() => onViewChange('admin')}
+          title="Open Master Admin Configuration & System Control Panel"
+        >
+          <Sliders size={14} /> Master Admin
+        </button>
       </div>
 
       <div className="status-pills">
@@ -67,22 +72,12 @@ export function TopBar({
         <span className={`pill ${mpsOk ? 'ok' : ''}`}>
           <Cpu size={12} /> {mpsOk ? 'Apple MPS Ready' : 'CPU / ONNX'}
         </span>
-        {currentUser && (
-          <span className="pill ok" title={`${currentUser.full_name} (${currentUser.email})`}>
-            <UserCheck size={12} /> {currentUser.role}: {currentUser.email.split('@')[0]}
-          </span>
-        )}
-        {currentUser && (
-          <button
-            type="button"
-            className="btn"
-            style={{ padding: '4px 9px', fontSize: 11 }}
-            onClick={onLogout}
-            title="Sign out"
-          >
-            <LogOut size={12} /> Sign Out
-          </button>
-        )}
+        <span
+          className="pill ok"
+          title={currentUser ? `${currentUser.full_name} (${currentUser.email})` : 'Master System Operator'}
+        >
+          <ShieldCheck size={12} /> Master Admin: Active
+        </span>
       </div>
     </header>
   );

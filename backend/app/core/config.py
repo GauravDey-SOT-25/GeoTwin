@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     LOG_FORMAT: Literal["text", "json"] = "text"
 
     # Security, Auth & Scoped Signed Asset URLs
+    SINGLE_USER_MODE: bool = True
     APP_SECRET_KEY: str = _DEFAULT_DEV_SECRET
     JWT_EXPIRY_MINUTES: int = Field(default=480, ge=5, le=10080)
     ASSET_SIGNING_TTL_SECONDS: int = Field(default=120, ge=30, le=900)

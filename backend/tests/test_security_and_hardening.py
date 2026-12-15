@@ -183,3 +183,37 @@ def test_mysql_tls_health_diagnostics(monkeypatch):
     finally:
         monkeypatch.delenv("MYSQL_SSL_REQUIRE", raising=False)
         get_settings.cache_clear()
+
+
+def test_master_admin_activation_and_config_panel(monkeypatch):
+    with TestClient(create_app()) as client:
+        # Activate single-user Master Admin directly without login/signup
+        act = client.post("/api/auth/master-session")
+        assert act.status_code == 200, act.text
+        body = act.json()
+        assert body["user"]["role"] == "admin"
+        headers = {"Authorization": f"Bearer {body['access_token']}"}
+
+        cfg = client.get("/api/admin/config", headers=headers)
+        assert cfg.status_code == 200, cfg.text
+        data = cfg.json()
+        assert data["system"]["single_user_mode"] is True
+        assert "ml_and_llm" in data and "geospatial" in data
+
+        # Update threshold via Master Admin config endpoint and restore original
+        orig_thresh = data["ml_and_llm"]["cv_probability_threshold"]
+        upd = client.patch("/api/admin/config", headers=headers, json={"cv_probability_threshold": 0.55})
+        assert upd.status_code == 200
+        assert upd.json()["ml_and_llm"]["cv_probability_threshold"] == 0.55
+        client.patch("/api/admin/config", headers=headers, json={"cv_probability_threshold": orig_thresh})
+
+    # Verify disabling SINGLE_USER_MODE blocks /master-session
+    monkeypatch.setenv("SINGLE_USER_MODE", "false")
+    get_settings.cache_clear()
+    try:
+        with TestClient(create_app()) as client:
+            dis = client.post("/api/auth/master-session")
+            assert dis.status_code == 403
+    finally:
+        monkeypatch.delenv("SINGLE_USER_MODE", raising=False)
+        get_settings.cache_clear()
