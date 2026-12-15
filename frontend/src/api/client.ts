@@ -15,6 +15,7 @@ export const API_BASE =
 
 const TOKEN_STORAGE_KEY = 'geotwin_token';
 let onUnauthorizedCb: (() => void) | null = null;
+let masterActivationPromise: Promise<AuthTokenResponse> | null = null;
 
 export function getAuthToken(): string | null {
   try {
@@ -63,7 +64,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     headers,
   });
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/api/auth/master-session')) {
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
       setAuthToken(null);
       onUnauthorizedCb?.();
     }
@@ -87,11 +88,19 @@ export const api = {
     request<any>('/api/admin/config', { method: 'PATCH', body: JSON.stringify(payload) }),
 
   activateMasterSession: async (): Promise<AuthTokenResponse> => {
-    const res = await request<AuthTokenResponse>('/api/auth/master-session', {
-      method: 'POST',
-    });
-    setAuthToken(res.access_token);
-    return res;
+    if (!masterActivationPromise) {
+      masterActivationPromise = request<AuthTokenResponse>('/api/auth/master-session', {
+        method: 'POST',
+      })
+        .then((res) => {
+          setAuthToken(res.access_token);
+          return res;
+        })
+        .finally(() => {
+          masterActivationPromise = null;
+        });
+    }
+    return masterActivationPromise;
   },
   me: () => request<UserInfo>('/api/auth/me'),
   signAsset: (scope: string, resource: string, base_path: string, extra_params?: Record<string, string>) =>

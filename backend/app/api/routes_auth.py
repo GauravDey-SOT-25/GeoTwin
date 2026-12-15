@@ -2,6 +2,7 @@ import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -109,8 +110,25 @@ def activate_master_session(db: Session = Depends(get_db)):
                 is_active=True,
             )
             db.add(user)
-            db.commit()
-            db.refresh(user)
+            try:
+                db.commit()
+                db.refresh(user)
+            except IntegrityError:
+                db.rollback()
+                user = (
+                    db.execute(
+                        select(User)
+                        .where(User.role == "admin", User.is_active.is_(True))
+                        .order_by(User.created_at.asc())
+                    )
+                    .scalars()
+                    .first()
+                )
+                if not user:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="Unable to activate master operator account",
+                    )
 
     token = create_access_token(user)
     return TokenOut(
